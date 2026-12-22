@@ -134,8 +134,42 @@ func OpenStore(dir string) (*Store, error) {
 		if !bytes.Contains(b, []byte(`"geoSource"`)) {
 			s.st.Settings.GeoSource = "custom"
 		}
+		s.st.Settings.fixGeoSource()
+		s.st.fixSelection()
 	}
 	return s, nil
+}
+
+// fixGeoSource restores the source from the URLs when its ID is unknown:
+// up to v0.4.3 saving any setting in the interface cleared it.
+func (s *Settings) fixGeoSource() {
+	for _, p := range geo.Presets {
+		if s.GeoSource == p.ID {
+			return
+		}
+	}
+	if s.GeoSource == "custom" {
+		return
+	}
+	s.GeoSource = "custom"
+	for _, p := range geo.Presets {
+		if s.GeositeURL == p.Geosite && s.GeoipURL == p.Geoip {
+			s.GeoSource = p.ID
+		}
+	}
+}
+
+// fixSelection selects the first server when the selected one is gone.
+func (st *State) fixSelection() {
+	for _, p := range st.Profiles {
+		if p.ID == st.Selected {
+			return
+		}
+	}
+	st.Selected = ""
+	if len(st.Profiles) > 0 {
+		st.Selected = st.Profiles[0].ID
+	}
 }
 
 // Get returns a copy of the state.
@@ -155,6 +189,7 @@ func (s *Store) Update(fn func(*State) error) error {
 	if err := fn(&s.st); err != nil {
 		return err
 	}
+	s.st.fixSelection()
 	b, err := json.MarshalIndent(s.st, "", "  ")
 	if err != nil {
 		return err

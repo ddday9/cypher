@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"log/slog"
 	"runtime"
 	"sync"
@@ -129,7 +130,7 @@ func runUI(app *gui.App, srv *gui.Server, minimized, browser bool) {
 
 	systray.Run(func() {
 		systray.SetIcon(trayOff)
-		systray.SetTooltip("nevio — не подключено")
+		systray.SetTooltip("nevio: не подключено")
 		systray.SetOnTapped(show)
 		mOpen := systray.AddMenuItem("Открыть nevio", "")
 		mToggle := systray.AddMenuItem("Подключить", "")
@@ -144,7 +145,8 @@ func runUI(app *gui.App, srv *gui.Server, minimized, browser bool) {
 					show()
 				case <-mToggle.ClickedCh:
 					go func() {
-						if err := app.Toggle(context.Background()); err != nil {
+						err := app.Toggle(context.Background())
+						if err != nil && !errors.Is(err, context.Canceled) {
 							slog.Error("tray toggle", "err", err)
 							show() // the window explains what went wrong
 						}
@@ -155,7 +157,13 @@ func runUI(app *gui.App, srv *gui.Server, minimized, browser bool) {
 						mode = "proxy"
 					}
 					app.SetMode(mode)
-					go app.Reconnect(context.Background())
+					go func() {
+						err := app.Reconnect(context.Background())
+						if err != nil && !errors.Is(err, context.Canceled) {
+							slog.Error("tray mode", "err", err)
+							show()
+						}
+					}()
 				case <-mQuit.ClickedCh:
 					systray.Quit()
 					return
@@ -163,28 +171,44 @@ func runUI(app *gui.App, srv *gui.Server, minimized, browser bool) {
 			}
 		}()
 		go func() { // keep the tray in sync with the state
-			last := -1
+			last := ""
 			for range time.Tick(time.Second) {
-				on := 0
-				if app.Connected() {
-					on = 1
+				on, tip := app.Connected(), "nevio: не подключено"
+				works := on && !app.ServerProblem()
+				switch {
+				case on && !works:
+					tip = "nevio: сервер не отвечает"
+				case on:
+					tip = "nevio: подключено"
+				case errors.Is(app.LastError(), gui.ErrNeedElevation):
+					tip = "nevio: нужны права администратора"
+				case app.LastError() != nil:
+					tip = "nevio: не получилось подключиться"
 				}
 				if app.Settings().Mode == "tun" {
 					mTUN.Check()
 				} else {
 					mTUN.Uncheck()
 				}
-				if on == last {
+				if tip == last {
 					continue
 				}
-				last = on
-				if on == 1 {
+				if last == "" && minimized && errors.Is(app.LastError(), gui.ErrNeedElevation) {
+					// Started with Windows, which gives no administrator
+					// rights: without the window nobody would notice that
+					// the VPN is off.
+					show()
+				}
+				last = tip
+				systray.SetTooltip(tip)
+				if works {
 					systray.SetIcon(trayOn)
-					systray.SetTooltip("nevio — подключено")
-					mToggle.SetTitle("Отключить")
 				} else {
 					systray.SetIcon(trayOff)
-					systray.SetTooltip("nevio — не подключено")
+				}
+				if on {
+					mToggle.SetTitle("Отключить")
+				} else {
 					mToggle.SetTitle("Подключить")
 				}
 			}

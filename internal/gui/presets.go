@@ -21,7 +21,7 @@ type Preset struct {
 var Presets = []Preset{
 	{
 		ID: "smart", Name: "Россия напрямую",
-		Description: "Российские сайты и сервисы — напрямую, реклама блокируется, всё остальное — через VPN.",
+		Description: "Российские сайты и сервисы идут напрямую, реклама блокируется, остальное через VPN.",
 		Rules: []config.RuleConfig{
 			{Domain: []string{"geosite:category-ads-all"}, Outbound: "block"},
 			{Domain: []string{"geosite:private", "geosite:category-ru", "domain:ru", "domain:xn--p1ai", "domain:su"}, Outbound: "direct"},
@@ -31,7 +31,7 @@ var Presets = []Preset{
 	},
 	{
 		ID: "blocked", Name: "Только заблокированное",
-		Description: "Через VPN идут только заблокированные в России ресурсы, остальное — напрямую.",
+		Description: "Через VPN только то, что заблокировано в России. Реклама блокируется, остальное напрямую.",
 		Rules: []config.RuleConfig{
 			{Domain: []string{"geosite:category-ads-all"}, Outbound: "block"},
 			{Domain: []string{"geosite:ru-blocked"}, Outbound: "proxy"},
@@ -41,7 +41,7 @@ var Presets = []Preset{
 	},
 	{
 		ID: "global", Name: "Всё через VPN",
-		Description: "Весь трафик через VPN, кроме локальной сети.",
+		Description: "Весь трафик, кроме локальной сети.",
 		Rules: []config.RuleConfig{
 			{IP: []string{"geoip:private"}, Outbound: "direct"},
 		},
@@ -49,7 +49,7 @@ var Presets = []Preset{
 	},
 	{
 		ID: "custom", Name: "Только мои правила",
-		Description: "Работают только ваши правила и приложения; остальное — по выбранному действию.",
+		Description: "Действуют только приложения и правила ниже. Что делать с остальным, решаете вы.",
 		Default:     "proxy",
 	},
 }

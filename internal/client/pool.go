@@ -135,6 +135,9 @@ var (
 	maxPacingWait = 5 * time.Second
 )
 
+// errPacing: no handshake was tried because there were too many already.
+var errPacing = errors.New("too many new connections")
+
 // dialCall is the handshake in flight.
 type dialCall struct {
 	done chan struct{}
@@ -317,7 +320,7 @@ func (p *pool) get(ctx context.Context, bad *tunnel) (*tunnel, error) {
 					err := p.lastErr
 					p.mu.Unlock()
 					if err == nil {
-						err = errors.New("too many new connections")
+						err = errPacing
 					}
 					return nil, fmt.Errorf("server unreachable, next attempt in %s: %w", wait.Round(time.Second), err)
 				}
@@ -427,6 +430,12 @@ type link struct {
 
 	hello     chan struct{} // closed on HELLO, or helloWait after connecting
 	helloOnce sync.Once
+}
+
+// unanswered: nothing the server sent on this tunnel made sense as our
+// protocol.
+func (l *link) unanswered() bool {
+	return l.rc != nil && l.caps.Load() == 0 && l.rc.LastRead().UnixNano() == 0
 }
 
 // helloWait: a server that sends no HELLO within this time is protocol v1.

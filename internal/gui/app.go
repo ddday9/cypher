@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ddday9/cypher/internal/client"
 	"github.com/ddday9/cypher/internal/config"
 	"github.com/ddday9/cypher/internal/engine"
 	"github.com/ddday9/cypher/internal/geo"
@@ -27,7 +27,9 @@ import (
 )
 
 // ErrNeedElevation means TUN mode needs administrator rights.
-var ErrNeedElevation = errors.New("для режима TUN нужны права администратора")
+var ErrNeedElevation = errors.New("режиму «Весь трафик» нужны права администратора")
+
+var errNoServer = errors.New("сначала добавьте сервер: вставьте ссылку cypher:// или адрес подписки на вкладке «Серверы»")
 
 // App is the desktop client backend.
 type App struct {
@@ -40,8 +42,19 @@ type App struct {
 	mu        sync.Mutex
 	busy      string
 	proxySave *sysproxy.Saved
-	geoMu     sync.Mutex
+	geoSem    chan struct{}  // one geo download at a time
 	pings     map[string]int // profile ID → ms (-1 = failed)
+
+	// connMu is held while the client is being started or stopped. A newer
+	// Connect or Disconnect cancels the one in progress (see begin), so two
+	// quick clicks end with what was asked last. The rest is guarded by mu.
+	connMu   sync.Mutex
+	op       int                // number of the latest Connect or Disconnect
+	opCancel context.CancelFunc // stops that operation
+	inOp     bool               // it has not finished yet
+	wanted   bool               // the user wants to be connected
+	running  string             // what the running client was built from (configKey)
+	connErr  error              // why the last connection failed or ended
 
 	catMu          sync.Mutex // geo categories for the rule editor
 	catSite, catIP catCache
@@ -59,8 +72,9 @@ func NewApp(dir string, logOut io.Writer) (*App, error) {
 		dir: dir, store: store, engine: engine.New(),
 		Logs:  engine.NewLogBuffer(2000, logOut),
 		http:  &http.Client{Timeout: 5 * time.Minute},
-		pings: map[string]int{},
+		pings: map[string]int{}, geoSem: make(chan struct{}, 1),
 	}
+	a.engine.OnExit = a.clientExited
 	if IsMobile() {
 		if err := store.Update(func(st *State) error { ensureMobileDefaults(st); return nil }); err != nil {
 			return nil, err
@@ -153,7 +167,7 @@ func (a *App) selected(st State) (Profile, error) {
 	if len(st.Profiles) > 0 {
 		return st.Profiles[0], nil
 	}
-	return Profile{}, errors.New("сначала добавьте сервер: вставьте ссылку cypher:// или адрес подписки на вкладке «Серверы»")
+	return Profile{}, errNoServer
 }
 
 // BuildConfig turns a profile and settings into a client configuration.
@@ -221,8 +235,148 @@ func needsGeo(rules []config.RuleConfig) bool {
 	return false
 }
 
-// Connect starts the client with the selected profile.
+// begin registers a new Connect or Disconnect: it cancels the one in
+// progress and waits for it to finish. ctx is cancelled when an even newer
+// operation begins; current reports whether that has not happened yet.
+func (a *App) begin(ctx context.Context, wanted bool) (opCtx context.Context, current func() bool, end func()) {
+	opCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.opCancel != nil {
+		a.opCancel()
+	}
+	a.op++
+	op := a.op
+	a.opCancel, a.inOp, a.wanted = cancel, true, wanted
+	a.mu.Unlock()
+	a.connMu.Lock()
+	current = func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.op == op
+	}
+	end = func() {
+		a.mu.Lock()
+		if a.op == op {
+			a.inOp = false
+		}
+		a.mu.Unlock()
+		a.connMu.Unlock()
+		cancel()
+	}
+	return opCtx, current, end
+}
+
+// Connect starts the client with the selected profile, replacing a running
+// one. It returns context.Canceled if a newer Connect or Disconnect took over.
 func (a *App) Connect(ctx context.Context) error {
+	ctx, current, end := a.begin(ctx, true)
+	defer end()
+	if !current() {
+		return context.Canceled
+	}
+	a.setConnErr(nil)
+	err := a.connect(ctx)
+	if !current() {
+		return context.Canceled // the newer operation is waiting for connMu
+	}
+	if err != nil {
+		connected := a.Connected()
+		a.mu.Lock()
+		a.wanted = connected // e.g. no rights for TUN: the proxy still runs
+		if !connected {
+			a.activeID, a.running = "", ""
+		}
+		if ctx.Err() == nil {
+			a.connErr = err
+		}
+		a.mu.Unlock()
+	}
+	return err
+}
+
+func (a *App) setConnErr(err error) {
+	a.mu.Lock()
+	a.connErr = err
+	a.mu.Unlock()
+}
+
+// LastError is why the last connection failed or ended; nil after a
+// successful Connect or a Disconnect.
+func (a *App) LastError() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.connErr
+}
+
+// AutoConnect connects at startup. The network is often not up yet right
+// after login, so it retries for about a minute, unless the user does
+// something in the meantime.
+func (a *App) AutoConnect(ctx context.Context) {
+	for wait := 3 * time.Second; ; wait *= 2 {
+		err := a.Connect(ctx)
+		if err == nil || errors.Is(err, context.Canceled) {
+			return
+		}
+		slog.Error("auto-connect", "err", err)
+		if errors.Is(err, ErrNeedElevation) || errors.Is(err, errNoServer) || wait > 30*time.Second {
+			return
+		}
+		a.mu.Lock()
+		op := a.op
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		a.mu.Lock()
+		same := a.op == op
+		a.mu.Unlock()
+		if !same {
+			return
+		}
+	}
+}
+
+// clientExited cleans up after the client stopped on its own: otherwise the
+// browser would keep using a proxy that is gone.
+func (a *App) clientExited(err error) {
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
+	if a.engine.State().Status != engine.StatusStopped {
+		return // connected again already
+	}
+	a.restoreSystemProxy()
+	if m := getMobile(); m != nil {
+		m.CloseTUN()
+		m.KeepAlive(false)
+	}
+	a.mu.Lock()
+	a.activeID, a.running, a.wanted = "", "", false
+	a.connErr = humanError(err)
+	a.mu.Unlock()
+}
+
+// configKey identifies everything a running client was built from. Saving
+// settings that do not change it needs no reconnect.
+func (a *App) configKey(p Profile, s Settings) string {
+	cfg := a.BuildConfig(p, s)
+	cfg.Log.Level = "" // applied at once by setLogLevel
+	key := struct {
+		Config      *config.Config
+		SystemProxy bool
+		VPN         *VPNSettings
+		Proxy       string
+	}{Config: cfg, SystemProxy: s.SystemProxy}
+	if IsMobile() {
+		v := mobileVPN(s)
+		key.VPN, key.Proxy = &v, fmt.Sprint(s.ProxyPort, s.ProxyUser, s.ProxyPass)
+	}
+	b, _ := json.Marshal(key)
+	return string(b)
+}
+
+func (a *App) connect(ctx context.Context) error {
 	st := a.store.Get()
 	p, err := a.selected(st)
 	if err != nil {
@@ -233,10 +387,14 @@ func (a *App) Connect(ctx context.Context) error {
 		return ErrNeedElevation
 	}
 	cfg := a.BuildConfig(p, s)
+	key := a.configKey(p, s)
 	if needsGeo(cfg.Routing.Rules) && !a.haveGeo() {
 		a.setBusy("Загружаю базы geosite и geoip…")
 		err := a.UpdateGeo(ctx)
 		a.setBusy("")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return fmt.Errorf("не получилось загрузить базы geosite и geoip, а без них правила маршрутизации не работают. Попробуйте ещё раз или выберите в настройках «Всё через VPN» (%w)", err)
 		}
@@ -276,7 +434,7 @@ func (a *App) Connect(ctx context.Context) error {
 		}
 	}
 	a.mu.Lock()
-	a.activeID, a.mode = p.ID, s.Mode
+	a.activeID, a.mode, a.running = p.ID, s.Mode, key
 	a.mu.Unlock()
 	return nil
 }
@@ -287,14 +445,37 @@ func humanError(err error) error {
 	switch {
 	case strings.Contains(msg, "address already in use"), strings.Contains(msg, "Only one usage of each socket address"):
 		return fmt.Errorf("порт занят другой программой. Поменяйте порт в настройках и подключитесь снова (%w)", err)
+	case strings.HasPrefix(msg, "routing rule"):
+		return fmt.Errorf("правила не подходят к базам geosite и geoip: %w", humanRuleError(err))
 	case strings.Contains(msg, "wintun"):
 		return fmt.Errorf("не получилось создать сетевой адаптер для режима «Весь трафик» (%w)", err)
 	}
 	return err
 }
 
-// Disconnect stops the client and restores the system proxy.
+// serverProblem names the reason a running client gets no answer from the
+// server; the interface has the words for it.
+func serverProblem(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, client.ErrRejected):
+		return "rejected"
+	}
+	return "unreachable"
+}
+
+// ServerProblem reports that the client runs but its server does not answer.
+func (a *App) ServerProblem() bool { return a.engine.State().ServerErr != nil }
+
+// Disconnect stops the client (or a connection attempt) and restores the
+// system proxy.
 func (a *App) Disconnect() {
+	_, current, end := a.begin(context.Background(), false)
+	defer end()
+	if !current() {
+		return // a newer Connect replaces the client anyway
+	}
 	a.engine.Stop()
 	if m := getMobile(); m != nil {
 		m.CloseTUN()
@@ -302,16 +483,58 @@ func (a *App) Disconnect() {
 	}
 	a.restoreSystemProxy()
 	a.mu.Lock()
-	a.activeID = ""
+	a.activeID, a.running, a.connErr = "", "", nil
 	a.mu.Unlock()
 }
 
-// Reconnect applies changed settings if connected.
+// Reconnect applies a changed server or settings if connected (or
+// connecting). It does nothing when the running client already matches.
 func (a *App) Reconnect(ctx context.Context) error {
-	if a.engine.State().Status != engine.StatusConnected {
+	_, err := a.reconnect(ctx)
+	return err
+}
+
+func (a *App) reconnect(ctx context.Context) (bool, error) {
+	st := a.store.Get()
+	p, err := a.selected(st)
+	key := ""
+	if err == nil {
+		key = a.configKey(p, st.Settings)
+	}
+	a.mu.Lock()
+	if !a.wanted {
+		a.mu.Unlock()
+		return false, nil
+	}
+	if !a.inOp && key != "" && a.running == key {
+		a.activeID, a.connErr = p.ID, nil
+		a.mu.Unlock()
+		return false, nil
+	}
+	a.mu.Unlock()
+	return true, a.Connect(ctx)
+}
+
+// followSelection moves the connection when its server was deleted: to the
+// server selected now, or off if none is left.
+func (a *App) followSelection(ctx context.Context) error {
+	a.mu.Lock()
+	id, wanted := a.activeID, a.wanted
+	a.mu.Unlock()
+	if !wanted {
 		return nil
 	}
-	return a.Connect(ctx)
+	st := a.store.Get()
+	for _, p := range st.Profiles {
+		if p.ID == id {
+			return nil
+		}
+	}
+	if len(st.Profiles) == 0 {
+		a.Disconnect()
+		return nil
+	}
+	return a.Reconnect(ctx)
 }
 
 // Shutdown is called on exit.
@@ -323,19 +546,25 @@ func (a *App) Shutdown() { a.Disconnect() }
 func (a *App) Import(ctx context.Context, text string) (int, error) {
 	text = strings.TrimSpace(text)
 	if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
-		sub := Subscription{ID: newID(), URL: text, Name: subName(text)}
-		if err := a.store.Update(func(s *State) error {
-			for _, ex := range s.Subscriptions {
-				if ex.URL == text {
-					return errors.New("эта подписка уже добавлена")
-				}
+		for _, ex := range a.store.Get().Subscriptions {
+			if ex.URL == text {
+				return 0, errors.New("эта подписка уже добавлена")
 			}
-			s.Subscriptions = append(s.Subscriptions, sub)
-			return nil
-		}); err != nil {
+		}
+		// Download first: a mistyped address must not leave an empty
+		// subscription behind.
+		ls, err := a.fetchSubscription(ctx, text)
+		if err != nil {
 			return 0, err
 		}
-		return a.RefreshSubscription(ctx, sub.ID)
+		sub := Subscription{ID: newID(), URL: text, Name: subName(text)}
+		err = a.store.Update(func(s *State) error {
+			s.Subscriptions = append(s.Subscriptions, sub)
+			applySubscription(s, sub.ID, ls)
+			return nil
+		})
+		go a.PingAll(context.Background())
+		return len(ls), err
 	}
 	ls, errs := links.ParseList(text)
 	if len(ls) == 0 {
@@ -344,17 +573,38 @@ func (a *App) Import(ctx context.Context, text string) (int, error) {
 		}
 		return 0, errors.New("в тексте нет ни одной ссылки cypher://")
 	}
+	added := 0
 	err := a.store.Update(func(s *State) error {
-		for _, l := range ls {
-			s.Profiles = append(s.Profiles, Profile{ID: newID(), Link: l})
+		have := map[links.Link]bool{}
+		for _, p := range s.Profiles {
+			if p.SubID == "" {
+				have[unnamed(p.Link)] = true
+			}
 		}
-		if s.Selected == "" {
-			s.Selected = s.Profiles[0].ID
+		for _, l := range ls {
+			if have[unnamed(l)] {
+				continue
+			}
+			have[unnamed(l)] = true
+			s.Profiles = append(s.Profiles, Profile{ID: newID(), Link: l})
+			added++
+		}
+		if added == 0 {
+			return errors.New("этот сервер уже есть в списке")
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
 	go a.PingAll(context.Background())
-	return len(ls), err
+	return added, nil
+}
+
+// unnamed is a link without its display name, to find duplicates.
+func unnamed(l links.Link) links.Link {
+	l.Name = ""
+	return l
 }
 
 func subName(u string) string {
@@ -378,50 +628,67 @@ func (a *App) RefreshSubscription(ctx context.Context, id string) (int, error) {
 	}
 	ls, ferr := a.fetchSubscription(ctx, sub.URL)
 	err := a.store.Update(func(s *State) error {
-		for i := range s.Subscriptions {
-			if s.Subscriptions[i].ID != id {
-				continue
-			}
-			if ferr != nil {
-				s.Subscriptions[i].Error = ferr.Error()
-				return nil
-			}
-			s.Subscriptions[i].Error = ""
-			s.Subscriptions[i].Updated = time.Now()
-		}
-		if ferr != nil {
+		if ferr == nil {
+			applySubscription(s, id, ls)
 			return nil
 		}
-		// Keep the selection if the same server is still there.
-		var selKey string
-		for _, p := range s.Profiles {
-			if p.ID == s.Selected {
-				selKey = p.Server + p.Key
+		for i := range s.Subscriptions {
+			if s.Subscriptions[i].ID == id {
+				s.Subscriptions[i].Error = ferr.Error()
 			}
-		}
-		kept := s.Profiles[:0]
-		for _, p := range s.Profiles {
-			if p.SubID != id {
-				kept = append(kept, p)
-			}
-		}
-		s.Profiles = kept
-		for _, l := range ls {
-			p := Profile{ID: newID(), SubID: id, Link: l}
-			if p.Server+p.Key == selKey {
-				s.Selected = p.ID
-			}
-			s.Profiles = append(s.Profiles, p)
-		}
-		if s.Selected == "" && len(s.Profiles) > 0 {
-			s.Selected = s.Profiles[0].ID
 		}
 		return nil
 	})
 	if ferr != nil {
 		return 0, ferr
 	}
-	return len(ls), err
+	if err != nil {
+		return 0, err
+	}
+	go a.PingAll(context.Background())
+	return len(ls), a.followSelection(context.Background())
+}
+
+// applySubscription replaces the servers of subscription id with ls. A
+// server that is still there keeps its ID, and with it the selection, the
+// measured ping and a running connection.
+func applySubscription(s *State, id string, ls []links.Link) {
+	found := false
+	for i := range s.Subscriptions {
+		if s.Subscriptions[i].ID == id {
+			s.Subscriptions[i].Error, s.Subscriptions[i].Updated = "", time.Now()
+			found = true
+		}
+	}
+	if !found {
+		return // deleted while it was downloading
+	}
+	old := map[string][]string{} // server and key → IDs
+	kept := make([]Profile, 0, len(s.Profiles)+len(ls))
+	selectedHere := false
+	for _, p := range s.Profiles {
+		if p.SubID != id {
+			kept = append(kept, p)
+			continue
+		}
+		k := p.Server + " " + p.Key
+		old[k] = append(old[k], p.ID)
+		selectedHere = selectedHere || p.ID == s.Selected
+	}
+	first := len(kept)
+	stillThere := false
+	for _, l := range ls {
+		p := Profile{ID: newID(), SubID: id, Link: l}
+		if ids := old[l.Server+" "+l.Key]; len(ids) > 0 {
+			p.ID, old[l.Server+" "+l.Key] = ids[0], ids[1:]
+		}
+		stillThere = stillThere || p.ID == s.Selected
+		kept = append(kept, p)
+	}
+	s.Profiles = kept
+	if selectedHere && !stillThere && first < len(kept) {
+		s.Selected = kept[first].ID // stay within the subscription
+	}
 }
 
 func (a *App) fetchSubscription(ctx context.Context, url string) ([]links.Link, error) {
@@ -434,7 +701,7 @@ func (a *App) fetchSubscription(ctx context.Context, url string) ([]links.Link, 
 	req.Header.Set("User-Agent", "cypher")
 	resp, err := a.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("не получилось скачать подписку: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -512,16 +779,6 @@ func (a *App) Info(version string) Info {
 		Presets: Presets, GeoSources: geo.Presets, Mobile: IsMobile(), RussianApps: RussianApps}
 }
 
-// localAddr reports whether a TCP port on 127.0.0.1 is free.
-func portFree(port int) bool {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
-	if err != nil {
-		return false
-	}
-	ln.Close()
-	return true
-}
-
 // validateRules compiles routing rules without geo files being required to
 // exist for non-geo rules.
 func validateRules(rc config.RoutingConfig) error {
@@ -541,9 +798,13 @@ func validateRules(rc config.RoutingConfig) error {
 // Connected reports whether the client is running.
 func (a *App) Connected() bool { return a.engine.State().Status == engine.StatusConnected }
 
-// Toggle connects or disconnects (used by the tray menu).
+// Toggle connects or disconnects (used by the tray menu). While connecting
+// it cancels the attempt.
 func (a *App) Toggle(ctx context.Context) error {
-	if a.Connected() {
+	a.mu.Lock()
+	wanted := a.wanted
+	a.mu.Unlock()
+	if wanted {
 		a.Disconnect()
 		return nil
 	}

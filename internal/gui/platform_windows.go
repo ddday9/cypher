@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,11 @@ func RelaunchElevated(args ...string) error {
 	file, _ := windows.UTF16PtrFromString(exe)
 	params, _ := windows.UTF16PtrFromString(strings.Join(args, " "))
 	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
-	return windows.ShellExecute(0, verb, file, params, dir, windows.SW_SHOWNORMAL)
+	err = windows.ShellExecute(0, verb, file, params, dir, windows.SW_SHOWNORMAL)
+	if errors.Is(err, windows.ERROR_CANCELLED) {
+		return errors.New("Windows не дала прав администратора: запрос отклонён")
+	}
+	return err
 }
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -163,11 +164,18 @@ func writeJSON(w http.ResponseWriter, v any) {
 func writeErr(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	code := ""
-	if errors.Is(err, ErrNeedElevation) {
-		code = "need_elevation"
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": errCode(err)})
+}
+
+// errCode marks errors the interface treats in its own way.
+func errCode(err error) string {
+	switch {
+	case errors.Is(err, ErrNeedElevation):
+		return "need_elevation"
+	case errors.Is(err, context.Canceled):
+		return "canceled" // replaced by a newer action of the user
 	}
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": code})
+	return ""
 }
 
 func readJSON(r *http.Request, v any) error {
@@ -181,6 +189,11 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 // UIState is what the interface polls every second.
 type UIState struct {
 	engine.State
+	ErrorCode string `json:"errorCode,omitempty"`
+	// ServerProblem: connected, but the server is "unreachable" or does not
+	// accept the key ("rejected").
+	ServerProblem string `json:"serverProblem,omitempty"`
+
 	Busy     string         `json:"busy,omitempty"`
 	ActiveID string         `json:"activeId,omitempty"`
 	Mode     string         `json:"mode,omitempty"`
@@ -196,8 +209,14 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	for k, v := range a.pings {
 		st.Pings[k] = v
 	}
+	connErr := a.connErr
 	a.mu.Unlock()
 	st.State = a.engine.State()
+	st.ServerProblem = serverProblem(st.ServerErr)
+	st.Error = "" // the app's own error is worded for people
+	if connErr != nil {
+		st.Error, st.ErrorCode = connErr.Error(), errCode(connErr)
+	}
 	if st.Status != engine.StatusConnected {
 		st.ActiveID, st.Mode = "", ""
 	}
@@ -210,7 +229,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.Connect(r.Context()); err != nil {
+	// Not r.Context(): closing the window must not stop the connection.
+	if err := s.app.Connect(context.Background()); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -256,7 +276,7 @@ func (s *Server) selectProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Switching servers while connected reconnects to the new one.
-	if err := s.app.Reconnect(r.Context()); err != nil {
+	if err := s.app.Reconnect(context.Background()); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -277,14 +297,12 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		st.Profiles = kept
-		if st.Selected == req.ID {
-			st.Selected = ""
-			if len(kept) > 0 {
-				st.Selected = kept[0].ID
-			}
-		}
 		return nil
 	})
+	if err := s.app.followSelection(context.Background()); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -355,6 +373,10 @@ func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request) {
 		st.Profiles = kept
 		return nil
 	})
+	if err := s.app.followSelection(context.Background()); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -417,8 +439,13 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.GeoSource != "custom" {
 		for _, p := range geo.Presets {
-			if p.ID == in.GeoSource {
-				in.GeositeURL, in.GeoipURL = p.Geosite, p.Geoip
+			if p.ID != in.GeoSource {
+				continue
+			}
+			in.GeositeURL, in.GeoipURL = p.Geosite, p.Geoip
+			if p.NoRuBlocked && in.Routing == "blocked" {
+				writeErr(w, fmt.Errorf("в базах %s нет списка заблокированного в России, поэтому «Только заблокированное» с ними не работает. Выберите источник runetfreedom или другой набор правил", p.Name))
+				return
 			}
 		}
 	}
@@ -428,6 +455,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	in.fixGeoSource()
 	if in.GeoInterval < 0 || in.GeoInterval > 24*30 {
 		writeErr(w, errors.New("период обновления баз: от 1 часа до 30 дней"))
 		return
@@ -459,11 +487,12 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if err := s.app.Reconnect(context.Background()); err != nil {
+	reconnected, err := s.app.reconnect(context.Background())
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, map[string]bool{"ok": true})
+	writeJSON(w, map[string]bool{"ok": true, "reconnected": reconnected})
 }
 
 func (s *Server) updateGeo(w http.ResponseWriter, r *http.Request) {

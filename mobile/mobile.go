@@ -62,11 +62,7 @@ func Start(dir string, p Platform, version string) error {
 	app, server, cancel = a, gui.NewInProcessServer(a, version), c
 	slog.Info("nevio started", "version", version, "platform", "android")
 	if a.Settings().AutoConnect {
-		go func() {
-			if err := a.Connect(ctx); err != nil {
-				slog.Error("auto-connect", "err", err)
-			}
-		}()
+		go a.AutoConnect(ctx)
 	}
 	return nil
 }

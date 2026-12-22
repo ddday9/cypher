@@ -32,8 +32,12 @@ func (a *App) haveGeo() bool {
 // up by itself, without reconnecting. It does not mark the app busy: a
 // background refresh must never block the connect button.
 func (a *App) UpdateGeo(ctx context.Context) error {
-	a.geoMu.Lock()
-	defer a.geoMu.Unlock()
+	select {
+	case a.geoSem <- struct{}{}:
+		defer func() { <-a.geoSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	st := a.store.Get().Settings
 	for _, f := range []struct{ url, name string }{{st.GeositeURL, geositeFile}, {st.GeoipURL, geoipFile}} {
 		if f.url == "" {

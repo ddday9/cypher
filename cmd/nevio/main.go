@@ -72,7 +72,7 @@ func main() {
 	// (--connect) the old instance needs a moment to exit.
 	deadline := time.Now()
 	if *connect {
-		deadline = deadline.Add(3 * time.Second)
+		deadline = deadline.Add(10 * time.Second) // it may take 5 s to stop the client
 	}
 	for notifyRunning(dir) {
 		if time.Now().After(deadline) {
@@ -97,11 +97,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	app.Background(ctx)
 	if *connect || app.Settings().AutoConnect {
-		go func() {
-			if err := app.Connect(ctx); err != nil {
-				slog.Error("auto-connect", "err", err)
-			}
-		}()
+		go app.AutoConnect(ctx)
 	}
 
 	runUI(app, srv, *minimized, *browser)

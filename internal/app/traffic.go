@@ -63,3 +63,17 @@ func (c *Client) AntiFreezeActive() bool {
 	}
 	return false
 }
+
+// ServerError returns why the tunnel server cannot be used now: the last
+// request to it failed. It is nil while everything works or nothing went
+// through the tunnel yet.
+func (c *Client) ServerError() error {
+	for _, o := range c.outbounds {
+		if s, ok := o.(interface{ ServerError() error }); ok {
+			if err := s.ServerError(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

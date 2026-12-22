@@ -144,6 +144,7 @@ type Cypher struct {
 	// (set for a relay's upstream, see NeedCaps).
 	eagerHello bool
 	seg        segState
+	health     health
 }
 
 // PinServer resolves the server address once and uses the IP from then on.
@@ -426,6 +427,13 @@ func (c *Cypher) ListenPacket(ctx context.Context, dest netx.Destination) (netx.
 }
 
 func (c *Cypher) openStream(ctx context.Context, req protocol.Request) (net.Conn, error) {
+	start := time.Now()
+	conn, err := c.tryStream(ctx, req)
+	c.health.report(ctx, start, err)
+	return conn, err
+}
+
+func (c *Cypher) tryStream(ctx context.Context, req protocol.Request) (net.Conn, error) {
 	var lastErr error
 	var bad *tunnel
 	for attempt := 0; attempt < 2; attempt++ {
@@ -452,6 +460,10 @@ func (c *Cypher) openStream(ctx context.Context, req protocol.Request) (net.Conn
 		var ee errE2E
 		if errors.As(err, &se) || errors.As(err, &ee) {
 			return nil, err // the server answered; reconnecting will not help
+		}
+		var ne net.Error
+		if t.link.unanswered() && !(errors.As(err, &ne) && ne.Timeout()) {
+			err = fmt.Errorf("%w (%v)", ErrRejected, err)
 		}
 		lastErr, bad = err, t
 	}

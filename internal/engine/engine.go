@@ -31,6 +31,10 @@ type Engine struct {
 	done    chan struct{}
 	since   time.Time
 	lastErr string
+
+	// OnExit is called after a running client stopped on its own (the TUN
+	// was removed, a listener failed). Set it before the first Start.
+	OnExit func(error)
 }
 
 // New creates a stopped engine.
@@ -77,10 +81,14 @@ func (e *Engine) Start(cfg *config.Config) error {
 		if err := <-errc; err != nil && ctx.Err() == nil {
 			slog.Error("client stopped", "err", err)
 			e.mu.Lock()
-			if e.done == done {
+			current := e.done == done
+			if current {
 				e.status, e.lastErr, e.client = StatusStopped, err.Error(), nil
 			}
 			e.mu.Unlock()
+			if current && e.OnExit != nil {
+				e.OnExit(err)
+			}
 		}
 	}()
 	return nil
@@ -120,6 +128,8 @@ type State struct {
 	// AntiFreeze: traffic currently goes over short connections because
 	// connection freezes were detected (or the mode is always on).
 	AntiFreeze bool `json:"antiFreeze,omitempty"`
+	// ServerErr: the client runs, but the last request to the server failed.
+	ServerErr error `json:"-"`
 }
 
 // State returns the current status and traffic.
@@ -131,6 +141,7 @@ func (e *Engine) State() State {
 		st.Since = e.since
 		st.Up, st.Down = e.client.Traffic()
 		st.AntiFreeze = e.client.AntiFreezeActive()
+		st.ServerErr = e.client.ServerError()
 	}
 	return st
 }
