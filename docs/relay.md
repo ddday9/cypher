@@ -90,7 +90,7 @@ docker compose exec cypher cypher user add phone -exit "ССЫЛКА_С_ВЫХО
 ```
 
 Получившуюся ссылку (`…?ek=…&epk=…`) вставьте в nevio. В списке серверов
-он будет помечен «через ретранслятор, сквозное шифрование». Отозвать доступ
+он будет помечен «через ретранслятор». Отозвать доступ
 можно на любом из двух серверов.
 
 Без Docker: `sudo ./deploy/install-server.sh --domain relay.example.ru --upstream "ССЫЛКА"`.

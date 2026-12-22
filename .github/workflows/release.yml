@@ -112,7 +112,9 @@ jobs:
         run: |
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          cat > notes.md <<NOTES
+          # What changed: this version's section of CHANGELOG.md.
+          awk -v v="## $VERSION" '$0 == v {on=1; print "## Что нового"; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          cat >> notes.md <<NOTES
           ## nevio — клиент для Windows
           \`nevio-windows-amd64.exe\` — графический клиент (Wintun встроен). Положите в отдельную папку и запустите.
 
