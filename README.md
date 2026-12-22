@@ -13,10 +13,11 @@ Xray с теми же файлами `geosite.dat` и `geoip.dat`.
 
 Всё написано на Go с нуля, код Xray не используется.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/gui-home-dark.png">
-  <img src="docs/images/gui-home.png" width="300" alt="Главный экран nevio">
-</picture>
+<p>
+<img src="docs/images/gui-home-off.png" width="270" alt="nevio, не подключено">
+<img src="docs/images/gui-home.png" width="270" alt="nevio, подключено">
+<img src="docs/images/gui-servers.png" width="270" alt="Список серверов в nevio">
+</p>
 
 ## Как это работает
 
