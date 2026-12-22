@@ -385,88 +385,12 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
-	var in Settings
-	if err := readJSON(r, &in); err != nil {
+	var fields map[string]json.RawMessage
+	if err := readJSON(r, &fields); err != nil {
 		writeErr(w, err)
 		return
 	}
-	if in.Mode != "proxy" && in.Mode != "tun" {
-		writeErr(w, errors.New("неизвестный режим"))
-		return
-	}
-	if in.SocksPort < 1 || in.SocksPort > 65535 || in.HTTPPort < 1 || in.HTTPPort > 65535 || in.SocksPort == in.HTTPPort {
-		writeErr(w, errors.New("порты SOCKS5 и HTTP должны быть разными, от 1 до 65535"))
-		return
-	}
-	rules, _, err := routingRules(in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.app.compileRules(rules); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := validateRules(config.RoutingConfig{Rules: in.CustomRules}); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if in.AppScope != "" && in.AppScope != "selected" {
-		writeErr(w, errors.New("неизвестный режим приложений"))
-		return
-	}
-	if IsMobile() && (in.ProxyPort < 1024 || in.ProxyPort > 65535) {
-		writeErr(w, errors.New("порт прокси должен быть от 1024 до 65535"))
-		return
-	}
-	switch in.Fingerprint {
-	case "", "link", "firefox", "chrome", "safari", "edge", "ios", "android", "random":
-	default:
-		writeErr(w, errors.New("неизвестный отпечаток TLS"))
-		return
-	}
-	switch in.AntiFreeze {
-	case "", "auto", "on", "off":
-	default:
-		writeErr(w, errors.New("защита от заморозки: auto, on или off"))
-		return
-	}
-	switch in.DefaultAction {
-	case "", "proxy", "direct":
-	default:
-		writeErr(w, errors.New("действие по умолчанию: proxy или direct"))
-		return
-	}
-	if in.GeoSource != "custom" {
-		for _, p := range geo.Presets {
-			if p.ID != in.GeoSource {
-				continue
-			}
-			in.GeositeURL, in.GeoipURL = p.Geosite, p.Geoip
-			if p.NoRuBlocked && in.Routing == "blocked" {
-				writeErr(w, fmt.Errorf("в базах %s нет списка заблокированного в России, поэтому «Только заблокированное» с ними не работает. Выберите источник runetfreedom или другой набор правил", p.Name))
-				return
-			}
-		}
-	}
-	for _, u := range []string{in.GeositeURL, in.GeoipURL} {
-		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-			writeErr(w, errors.New("ссылки на geosite и geoip должны начинаться с https://"))
-			return
-		}
-	}
-	in.fixGeoSource()
-	if in.GeoInterval < 0 || in.GeoInterval > 24*30 {
-		writeErr(w, errors.New("период обновления баз: от 1 часа до 30 дней"))
-		return
-	}
-	var prev Settings
-	err = s.app.store.Update(func(st *State) error {
-		prev = st.Settings
-		in.GeoUpdated = st.Settings.GeoUpdated
-		st.Settings = in
-		return nil
-	})
+	prev, in, err := s.app.changeSettings(fields)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -493,6 +417,94 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true, "reconnected": reconnected})
+}
+
+// changeSettings checks and stores the given settings; those left out keep
+// their value. Changes are applied one after another: checking the rules
+// takes about a second, and with two quick clicks the first one, finishing
+// last, used to undo the second.
+func (a *App) changeSettings(fields map[string]json.RawMessage) (prev, in Settings, err error) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	in = a.Settings()
+	// New rules replace the old ones instead of being merged into them.
+	if _, ok := fields["userRules"]; ok {
+		in.UserRules = nil
+	}
+	if _, ok := fields["customRules"]; ok {
+		in.CustomRules = nil
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return prev, in, err
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return prev, in, err
+	}
+	if in.Mode != "proxy" && in.Mode != "tun" {
+		return prev, in, errors.New("неизвестный режим")
+	}
+	if in.SocksPort < 1 || in.SocksPort > 65535 || in.HTTPPort < 1 || in.HTTPPort > 65535 || in.SocksPort == in.HTTPPort {
+		return prev, in, errors.New("порты SOCKS5 и HTTP должны быть разными, от 1 до 65535")
+	}
+	rules, _, err := routingRules(in)
+	if err != nil {
+		return prev, in, err
+	}
+	if err := a.compileRules(rules); err != nil {
+		return prev, in, err
+	}
+	if err := validateRules(config.RoutingConfig{Rules: in.CustomRules}); err != nil {
+		return prev, in, err
+	}
+	if in.AppScope != "" && in.AppScope != "selected" {
+		return prev, in, errors.New("неизвестный режим приложений")
+	}
+	if IsMobile() && (in.ProxyPort < 1024 || in.ProxyPort > 65535) {
+		return prev, in, errors.New("порт прокси должен быть от 1024 до 65535")
+	}
+	switch in.Fingerprint {
+	case "", "link", "firefox", "chrome", "safari", "edge", "ios", "android", "random":
+	default:
+		return prev, in, errors.New("неизвестный отпечаток TLS")
+	}
+	switch in.AntiFreeze {
+	case "", "auto", "on", "off":
+	default:
+		return prev, in, errors.New("защита от заморозки: auto, on или off")
+	}
+	switch in.DefaultAction {
+	case "", "proxy", "direct":
+	default:
+		return prev, in, errors.New("действие по умолчанию: proxy или direct")
+	}
+	if in.GeoSource != "custom" {
+		for _, p := range geo.Presets {
+			if p.ID != in.GeoSource {
+				continue
+			}
+			in.GeositeURL, in.GeoipURL = p.Geosite, p.Geoip
+			if p.NoRuBlocked && in.Routing == "blocked" {
+				return prev, in, fmt.Errorf("в базах %s нет списка заблокированного в России, поэтому «Только заблокированное» с ними не работает. Выберите источник runetfreedom или другой набор правил", p.Name)
+			}
+		}
+	}
+	for _, u := range []string{in.GeositeURL, in.GeoipURL} {
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return prev, in, errors.New("ссылки на geosite и geoip должны начинаться с https://")
+		}
+	}
+	in.fixGeoSource()
+	if in.GeoInterval < 0 || in.GeoInterval > 24*30 {
+		return prev, in, errors.New("период обновления баз: от 1 часа до 30 дней")
+	}
+	err = a.store.Update(func(st *State) error {
+		prev = st.Settings
+		in.GeoUpdated = st.Settings.GeoUpdated
+		st.Settings = in
+		return nil
+	})
+	return prev, in, err
 }
 
 func (s *Server) updateGeo(w http.ResponseWriter, r *http.Request) {

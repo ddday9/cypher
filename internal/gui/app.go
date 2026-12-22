@@ -56,6 +56,8 @@ type App struct {
 	running  string             // what the running client was built from (configKey)
 	connErr  error              // why the last connection failed or ended
 
+	settingsMu sync.Mutex // one change of the settings at a time
+
 	catMu          sync.Mutex // geo categories for the rule editor
 	catSite, catIP catCache
 	activeID       string
@@ -816,6 +818,8 @@ func (a *App) Settings() Settings { return a.store.Get().Settings }
 
 // SetMode switches between "proxy" and "tun".
 func (a *App) SetMode(mode string) error {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	return a.store.Update(func(s *State) error { s.Settings.Mode = mode; return nil })
 }
 
