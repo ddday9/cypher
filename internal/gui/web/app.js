@@ -7,8 +7,7 @@ let state = null;
 let settingsDirty = false;
 function setDirty(v) {
   settingsDirty = v;
-  const n = document.getElementById("dirtyNote");
-  if (n) n.classList.toggle("hidden", !v);
+  $("saveBar").classList.toggle("hidden", !v);
 }
 let prevTraffic = null;
 let logNext = 0;
@@ -57,7 +56,11 @@ async function api(path, body) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const r = await fetch("/api/" + path, opts);
+  const r = await fetch("/api/" + path, opts).catch(() => {
+    const e = new Error("Программа nevio закрыта или не отвечает");
+    e.code = "offline";
+    throw e;
+  });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = new Error(data.error || "Что-то пошло не так (код " + r.status + ")");
@@ -74,24 +77,37 @@ function el(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (k === "class") n.className = v;
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (typeof v === "boolean") n[k] = v;
     else n.setAttribute(k, v);
   }
   for (const c of children) if (c != null) n.append(c);
   return n;
 }
 
+const ICONS = {
+  copy: '<path d="M5.5 5.5v-3h8v8h-3M2.5 5.5h8v8h-8z"/>',
+  remove: '<path d="M3 4.5h10M6 4.5v-2h4v2M4.5 4.5l.5 9h6l.5-9"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.6-3.7M13 2v3h-3"/>',
+};
+function iconButton(icon, label, onclick, key) {
+  const b = el("button", { class: "icon-btn", title: label, "aria-label": label, onclick });
+  if (key) b.dataset.key = key;
+  b.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true">' + ICONS[icon] + "</svg>";
+  return b;
+}
+
 function bytes(n) {
   const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)) + " " + u[i];
+  return (i === 0 ? Math.round(n) : n.toFixed(n < 10 ? 1 : 0)).toString().replace(".", ",") + " " + u[i];
 }
 
 function duration(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
-  const h = String(Math.floor(s / 3600)).padStart(2, "0");
-  const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
-  return `${h}:${m}:${String(s % 60).padStart(2, "0")}`;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
 // plural(5, "сервер", "сервера", "серверов") → "5 серверов".
@@ -124,13 +140,13 @@ let toastTimer;
 function toast(msg, isErr) {
   const t = $("toast");
   t.textContent = isErr ? sentence(msg) : msg;
-  t.className = "toast" + (isErr ? " err" : "");
+  t.className = "toast";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 6000 : 2500);
 }
 
 function pingBadge(ms) {
-  if (ms === undefined) return el("span", { class: "ping" }, "—");
+  if (ms === undefined) return el("span", { class: "ping" });
   if (ms < 0) return el("span", { class: "ping bad" }, "нет связи");
   const cls = ms < 120 ? "good" : ms < 300 ? "mid" : "bad";
   return el("span", { class: "ping " + cls }, ms < 1 ? "<1 мс" : ms + " мс");
@@ -165,20 +181,11 @@ async function busy(btn, fn) {
 }
 
 function handleError(e) {
-  if (e.code === "need_elevation") {
-    showBanner("Чтобы весь трафик шёл через VPN, nevio должен работать от имени администратора. Перезапустить nevio с этими правами?", true, "Нужны права администратора");
-    return;
-  }
+  // "canceled": a newer click replaced this one. "need_elevation" stays in
+  // the state, and the banner on the home tab explains it.
+  if (e.code === "canceled") return;
+  if (e.code === "need_elevation") { show("home"); refresh(); return; }
   toast(e.message, true);
-}
-
-function showBanner(text, elevate, title) {
-  const b = $("banner");
-  b.replaceChildren(...(title ? [el("b", { class: "banner-title" }, title), el("div", {}, sentence(text))] : [sentence(text)]));
-  b.className = "banner" + (elevate ? " info" : "");
-  if (elevate) {
-    b.append(el("div", {}, el("button", { class: "btn primary small", onclick: () => api("elevate", {}).catch(handleError) }, "Перезапустить с правами")));
-  }
 }
 
 // --- navigation ------------------------------------------------------------------
@@ -195,79 +202,112 @@ $("routingCard").addEventListener("click", () => show("settings"));
 
 // --- home ----------------------------------------------------------------------------
 
+let connecting = false; // a click on "Подключить" that has no answer yet
+let offline = false;    // the program behind this page does not answer
+
 $("power").addEventListener("click", async () => {
   if (!state) return;
-  const btn = $("power");
-  if (state.status === "connected") {
-    await busy(btn, () => api("disconnect", {}));
-  } else if (state.status === "stopped") {
-    $("banner").classList.add("hidden");
-    renderPower("connecting");
-    await busy(btn, () => api("connect", {}));
+  if (connecting || state.status !== "stopped") {
+    await api("disconnect", {}).catch(handleError);
+    refresh();
+    return;
   }
+  if (!(state.data.profiles || []).length) { show("servers"); $("importText").focus(); return; }
+  connecting = true;
+  renderHome();
+  try { await api("connect", {}); } catch (e) {
+    if (e.code !== "canceled") await refresh(); // the error is in the state now
+    if (!state.error) handleError(e);
+  } finally { connecting = false; }
   refresh();
 });
 
-document.querySelectorAll(".seg").forEach((b) => b.addEventListener("click", async () => {
-  const s = { ...state.data.settings, mode: b.dataset.mode };
-  try { await api("settings", s); } catch (e) { handleError(e); }
+async function setMode(mode) {
+  try { await api("settings", { ...state.data.settings, mode }); } catch (e) { handleError(e); }
   refresh();
+}
+document.querySelectorAll(".seg").forEach((b) => b.addEventListener("click", () => {
+  if (state && b.dataset.mode !== state.data.settings.mode) setMode(b.dataset.mode);
 }));
 
-function renderPower(status) {
-  const p = $("power");
-  p.className = "power " + (status === "connected" ? "on" : status === "connecting" ? "connecting" : "off");
-  p.setAttribute("aria-label", status === "connected" ? "Отключить" : "Подключить");
-  const st = $("statusText");
-  st.className = "status-text" + (status === "connected" ? " on" : "");
-  st.textContent = status === "connected" ? "Подключено" : status === "connecting" ? (state && state.busy) || "Подключаюсь…" : "Не подключено";
+$("elevateBtn").addEventListener("click", (e) => busy(e.target, () => api("elevate", {})));
+$("stayProxyBtn").addEventListener("click", () => setMode("proxy"));
+
+function renderBanner() {
+  const s = state, needRights = s.errorCode === "need_elevation";
+  const title = offline ? "Программа nevio закрыта или не отвечает"
+    : needRights ? "Нужны права администратора"
+    : s.error ? (s.status === "stopped" ? "Не получилось подключиться" : "Ошибка") : "";
+  $("banner").classList.toggle("hidden", !title || connecting);
+  $("banner").classList.toggle("info", needRights && !offline);
+  $("bannerTitle").textContent = title;
+  $("bannerText").textContent = offline ? "Запустите её ещё раз. Эта страница обновится сама, если связь вернётся."
+    : needRights ? "Без них Windows не разрешит направить в VPN трафик всех программ."
+    : sentence(s.error);
+  $("bannerActions").classList.toggle("hidden", !needRights || offline);
 }
 
+// The proxy or the VPN runs, but nothing gets through to the server.
+const SERVER_PROBLEMS = {
+  unreachable: ["Сервер не отвечает", "Проверьте интернет или выберите другой сервер. nevio продолжает попытки сам."],
+  rejected: ["Сервер не принял ключ", "Возможно, доступ отозвали или ссылка устарела. Ещё так бывает, когда на устройстве сбито время."],
+};
+
+const MODE_HINTS = {
+  proxy: "Браузер и программы, которые берут прокси из настроек Windows",
+  tun: "Все программы на компьютере, включая игры",
+};
+
 function renderHome() {
-  const s = state;
-  renderPower(s.status);
-  $("afBadge").classList.toggle("hidden", !(s.status === "connected" && s.antiFreeze));
-  const hasServer = (s.data.profiles || []).length > 0;
-  const timer = $("timer");
-  timer.classList.toggle("hint-mode", s.status === "stopped");
-  timer.textContent = s.status === "connected" ? duration(Date.now() - Date.parse(s.since))
-    : s.status === "stopped" ? (hasServer ? "Нажмите кнопку, чтобы подключиться" : "Сначала добавьте сервер")
-    : "\u00a0";
-
-  const now = Date.now();
-  if (s.status === "connected" && prevTraffic) {
-    const dt = Math.max(0.2, (now - prevTraffic.t) / 1000);
-    $("upRate").textContent = bytes(Math.max(0, (s.up - prevTraffic.up) / dt)) + "/с";
-    $("downRate").textContent = bytes(Math.max(0, (s.down - prevTraffic.down) / dt)) + "/с";
-  } else {
-    $("upRate").textContent = "0 Б/с";
-    $("downRate").textContent = "0 Б/с";
-  }
-  prevTraffic = s.status === "connected" ? { up: s.up, down: s.down, t: now } : null;
-  $("upTotal").textContent = bytes(s.up || 0);
-  $("downTotal").textContent = bytes(s.down || 0);
-
-  const set = s.data.settings;
-  document.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === set.mode));
-  const chip = $("modeChip");
-  chip.textContent = s.status === "connected" ? (s.mode === "tun" ? (info.mobile ? "VPN" : "TUN") : "Прокси") : "Выключено";
-  if (info.mobile) renderProxyCard(set);
-  chip.classList.toggle("on", s.status === "connected");
-
+  const s = state, set = s.data.settings;
   const profiles = s.data.profiles || [];
-  const sel = profiles.find((p) => p.id === s.data.selected) || profiles[0];
-  $("serverName").textContent = sel ? sel.name : "Добавьте сервер";
-  $("serverHost").textContent = sel ? sel.server : "Нужна ссылка cypher:// или адрес подписки";
+  const sel = profiles.find((p) => p.id === s.data.selected);
+  const status = connecting && s.status === "stopped" ? "connecting" : s.status;
+  const on = status === "connected";
+  const problem = on && SERVER_PROBLEMS[s.serverProblem];
+  const works = on && !problem && !offline;
+
+  renderBanner();
+  $("conn").classList.toggle("on", works);
+  $("logo").classList.toggle("on", works);
+  $("statusText").textContent = problem ? problem[0] : on ? "Подключено" : status === "connecting" ? "Подключаюсь…" : "Не подключено";
+  $("statusNote").textContent = problem ? problem[1] : on ? duration(Date.now() - Date.parse(s.since))
+    : status === "connecting" ? (s.busy && s.busy !== "Подключаюсь…" ? s.busy : "")
+    : sel ? "" : "Сначала добавьте сервер";
+  $("power").textContent = on ? "Отключить" : status === "connecting" ? "Отмена" : sel ? "Подключить" : "Добавить сервер";
+  $("power").classList.toggle("primary", status === "stopped");
+  $("afNote").classList.toggle("hidden", !(works && s.antiFreeze));
+
+  $("traffic").classList.toggle("hidden", !on || Boolean(problem));
+  if (on) {
+    const now = Date.now();
+    if (!prevTraffic || prevTraffic.since !== s.since) prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
+    const dt = (now - prevTraffic.t) / 1000;
+    if (dt >= 0.9 || !$("upRate").textContent) {
+      const rate = (a, b) => (dt ? bytes(Math.max(0, (a - b) / dt)) : "0 Б") + "/с";
+      $("upRate").textContent = rate(s.up, prevTraffic.up);
+      $("downRate").textContent = rate(s.down, prevTraffic.down);
+      prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
+    }
+    $("upTotal").textContent = bytes(s.up);
+    $("downTotal").textContent = bytes(s.down);
+  }
+
+  document.querySelectorAll(".seg").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === set.mode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === set.mode));
+  });
+  $("modeHint").textContent = MODE_HINTS[set.mode];
+  if (info.mobile) renderProxyCard(set);
+
+  $("serverName").textContent = sel ? sel.name : "Не выбран";
+  $("serverHost").textContent = sel && !sel.name.startsWith(sel.server.replace(/:443$/, "")) ? sel.server : "";
   $("serverPing").replaceChildren(...(sel ? [pingBadge(s.pings[sel.id])] : []));
-  $("serverPing").classList.toggle("hidden", !sel);
 
   const preset = info.presets.find((p) => p.id === set.routing) || info.presets[0];
   $("routingName").textContent = preset.name;
-
-  if (s.error && s.status === "stopped" && $("banner").classList.contains("hidden")) {
-    showBanner(s.error, false, "Не получилось подключиться");
-  }
-  if (s.status === "connected") $("banner").classList.add("hidden");
+  const own = (set.userRules || []).length + (set.customRules || []).length;
+  $("routingNote").textContent = own ? "и ещё " + plural(own, "ваше правило", "ваших правила", "ваших правил") : "";
 }
 
 // --- Android ---------------------------------------------------------------------------
@@ -281,7 +321,7 @@ function renderProxyCard(set) {
   const show = set.mode !== "tun";
   $("proxyCard").classList.toggle("hidden", !show);
   if (!show) return;
-  $("proxyAddr").textContent = `127.0.0.1:${set.proxyPort} · логин ${set.proxyUser} · пароль ${set.proxyPass}`;
+  $("proxyAddr").textContent = `127.0.0.1:${set.proxyPort}, логин ${set.proxyUser}, пароль ${set.proxyPass}`;
   $("proxyTg").href = proxyLink(set);
 }
 
@@ -312,10 +352,12 @@ function setupMobile() {
     if (item) item.classList.add("hidden");
   }
   $("stealthBox").classList.remove("hidden");
-  document.querySelector('.seg[data-mode="proxy"]').textContent = "Прокси (без VPN)";
+  document.querySelector('.seg[data-mode="proxy"]').textContent = "Прокси";
   document.querySelector('.seg[data-mode="tun"]').textContent = "VPN";
-  $("appsHint").textContent = "«Мимо VPN» — приложение не видит VPN и ходит в интернет напрямую. Добавьте сюда банки и госприложения, которых нет в списке выше.";
-  $("pickerSearch").placeholder = "Поиск по названию или имени пакета";
+  MODE_HINTS.proxy = "Без VPN: только приложения, где указан прокси";
+  MODE_HINTS.tun = "Все приложения, кроме исключённых в настройках";
+  $("appsHint").textContent = "Приложение «Мимо VPN» не видит VPN и ходит в интернет напрямую. Добавьте сюда банки и госприложения, которых нет в списке выше.";
+  $("pickerSearch").placeholder = "Название или имя пакета";
   if (bridge) {
     $("disguise").value = bridge.icon();
     $("disguise").addEventListener("change", () => {
@@ -358,60 +400,70 @@ $("refreshSubsBtn").addEventListener("click", (e) => busy(e.target, async () => 
 }));
 
 function serverRow(p) {
-  const selected = p.id === state.data.selected;
-  const row = el("div", { class: "srv" + (selected ? " selected" : ""), role: "button", tabindex: "0" },
-    el("span", { class: "radio" }),
-    el("div", { class: "server-main" },
-      el("div", { class: "server-name" }, p.name),
-      el("div", { class: "server-host" }, p.server + (p.exitKey && p.exitPublicKey ? " · через ретранслятор, сквозное шифрование" : ""))),
-    pingBadge(state.pings[p.id]),
-    el("button", { class: "icon-btn", title: "Скопировать ссылку", "aria-label": "Скопировать ссылку", onclick: async (e) => {
-      e.stopPropagation();
-      try {
-        const r = await api("profile/share", { id: p.id });
-        await copyText(r.link);
-        toast("Ссылка скопирована");
-      } catch (err) { handleError(err); }
-    } }, "⧉"),
-    p.subId ? null : el("button", { class: "icon-btn", title: "Удалить", "aria-label": "Удалить сервер", onclick: async (e) => {
-      e.stopPropagation();
-      if (!await ask(`Удалить сервер «${p.name}»?`, "Чтобы вернуть его, понадобится ссылка cypher://.")) return;
-      await api("profile/delete", { id: p.id }).catch(handleError);
-      refresh();
-    } }, "✕"));
-  row.addEventListener("keydown", (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); } });
-  row.addEventListener("click", async () => {
+  const radio = el("input", { type: "radio", name: "server", checked: p.id === state.data.selected });
+  radio.dataset.key = "pick-" + p.id;
+  radio.addEventListener("change", async () => {
     try { await api("select", { id: p.id }); } catch (e) { handleError(e); }
     refresh();
   });
-  return row;
+  return el("div", { class: "srv" },
+    el("label", {}, radio,
+      el("span", {},
+        el("span", { class: "name" }, p.name),
+        el("small", {}, p.server + (p.exitKey && p.exitPublicKey ? ", через ретранслятор" : ""))),
+      pingBadge(state.pings[p.id])),
+    iconButton("copy", "Скопировать ссылку", async () => {
+      try {
+        const r = await api("profile/share", { id: p.id });
+        await copyText(r.link);
+        toast("Ссылка скопирована. В ней ваш ключ, не публикуйте её");
+      } catch (err) { handleError(err); }
+    }, "copy-" + p.id),
+    p.subId ? null : iconButton("remove", "Удалить сервер", async () => {
+      if (!await ask(`Удалить «${p.name}»?`, "Чтобы вернуть сервер, понадобится его ссылка cypher://.")) return;
+      await api("profile/delete", { id: p.id }).catch(handleError);
+      refresh();
+    }, "del-" + p.id));
 }
 
+// The list is rebuilt only when something in it changed: rebuilding it on
+// every poll swallowed clicks and took the keyboard focus away.
+let serversShown = "";
 function renderServers() {
-  const list = $("serverList");
   const profiles = state.data.profiles || [];
   const subs = state.data.subscriptions || [];
+  const shown = JSON.stringify([profiles, subs.map((s) => [s, ago(s.updated)]), state.data.selected, state.pings]);
+  if (shown === serversShown) return;
+  serversShown = shown;
+
   const nodes = [];
+  const group = (list) => el("div", { class: "rows" }, ...list.map(serverRow));
   const own = profiles.filter((p) => !p.subId);
   if (own.length) {
-    nodes.push(el("div", { class: "group-head" }, el("span", { class: "title" }, "Мои серверы")));
-    own.forEach((p) => nodes.push(serverRow(p)));
+    nodes.push(el("div", { class: "group-head" }, el("div", {}, el("b", {}, "Мои серверы"))), group(own));
   }
   for (const sub of subs) {
-    const meta = sub.error ? el("span", { class: "meta err" }, "не обновилась: " + sub.error) : el("span", { class: "meta" }, "обновлено " + ago(sub.updated));
+    const name = sub.name || "Подписка";
     nodes.push(el("div", { class: "group-head" },
-      el("div", {}, el("div", { class: "title" }, sub.name || "Подписка"), meta),
-      el("div", { class: "group-actions" },
-        el("button", { class: "icon-btn", title: "Обновить подписку", "aria-label": "Обновить подписку", onclick: (e) => busy(e.target, async () => { await api("subscription/refresh", { id: sub.id }); await refresh(); }) }, "⟳"),
-        el("button", { class: "icon-btn", title: "Удалить подписку", "aria-label": "Удалить подписку", onclick: async () => {
-          if (!await ask(`Удалить подписку «${sub.name || "Подписка"}»?`, "Её серверы тоже исчезнут из списка.")) return;
-          await api("subscription/delete", { id: sub.id }).catch(handleError);
-          refresh();
-        } }, "✕"))));
-    profiles.filter((p) => p.subId === sub.id).forEach((p) => nodes.push(serverRow(p)));
+      el("div", {}, el("b", {}, name),
+        sub.error ? el("small", { class: "err" }, "Не обновилась. " + sentence(sub.error)) : el("small", {}, "Обновлена " + ago(sub.updated))),
+      iconButton("refresh", "Обновить подписку", (e) => busy(e.currentTarget, async () => {
+        try { await api("subscription/refresh", { id: sub.id }); } finally { await refresh(); }
+      }), "sub-" + sub.id),
+      iconButton("remove", "Удалить подписку", async () => {
+        if (!await ask(`Удалить подписку «${name}»?`, "Её серверы тоже исчезнут из списка.")) return;
+        await api("subscription/delete", { id: sub.id }).catch(handleError);
+        refresh();
+      }, "subdel-" + sub.id)),
+      group(profiles.filter((p) => p.subId === sub.id)));
   }
-  if (!nodes.length) nodes.push(el("div", { class: "empty" }, "Здесь пока пусто. Вставьте ссылку cypher:// или адрес подписки в поле выше, и сервер появится в этом списке."));
-  list.replaceChildren(...nodes);
+  if (!nodes.length) nodes.push(el("p", { class: "empty" }, "Серверов пока нет. Ссылку печатает ваш сервер при установке, или её может прислать тот, кто им управляет."));
+
+  const focused = document.activeElement?.dataset?.key;
+  $("serverList").replaceChildren(...nodes);
+  if (focused) $("serverList").querySelector(`[data-key="${focused}"]`)?.focus();
+  $("serverTools").classList.toggle("hidden", !profiles.length && !subs.length);
+  $("refreshSubsBtn").classList.toggle("hidden", !subs.length);
 }
 
 // --- settings ----------------------------------------------------------------------------
@@ -428,16 +480,17 @@ const RULE_TYPES = [
   ["full", "Точный домен", "www.example.com"],
 ];
 const ACTIONS = [["proxy", "Через VPN"], ["direct", "Напрямую"], ["block", "Блокировать"]];
-const ACTIONS_SHORT = [["proxy", "VPN"], ["direct", "Напрямую"], ["block", "Блок"]];
 
 // --- geosite / geoip suggestions --------------------------------------------------
 
 // Category names come from the downloaded geosite.dat / geoip.dat, so they
 // always match the selected source.
 let geoCats = null;
-async function loadGeoCats(force) {
-  if (!geoCats || force) geoCats = await api("geo/categories").catch(() => ({ geosite: [], geoip: [] }));
-  return geoCats;
+async function loadGeoCats() {
+  if (geoCats) return geoCats;
+  const c = await api("geo/categories").catch(() => ({ geosite: [], geoip: [] }));
+  if (c.geosite.length && c.geoip.length) geoCats = c; // else not downloaded yet: ask again next time
+  return c;
 }
 
 const SUGGEST_MIN = { geosite: 2, geoip: 1 }; // country codes have two letters
@@ -472,6 +525,7 @@ function matches(list, token) {
 async function updateSuggest(input, kind) {
   const { token } = currentToken(input);
   const cats = await loadGeoCats();
+  if (document.activeElement !== input) return; // the user has moved on
   const list = cats[kind] || [];
   const box = $("suggest");
   if (token.length < SUGGEST_MIN[kind]) {
@@ -508,10 +562,13 @@ function showSuggestNote(input, text) {
 function placeSuggest(input) {
   const box = $("suggest");
   const r = input.getBoundingClientRect();
-  box.style.left = r.left + "px";
-  box.style.top = r.bottom + 2 + "px";
-  box.style.width = Math.max(r.width, 200) + "px";
+  const width = Math.max(r.width, 200);
+  box.style.width = width + "px";
+  box.style.left = Math.min(r.left, innerWidth - width - 8) + "px";
   box.classList.remove("hidden");
+  // Above the field when there is no room below it.
+  const below = r.bottom + 2 + box.offsetHeight <= innerHeight;
+  box.style.top = (below ? r.bottom + 2 : Math.max(8, r.top - 2 - box.offsetHeight)) + "px";
   suggestFor = input;
 }
 
@@ -564,6 +621,7 @@ function select(options, value, onchange) {
 }
 
 function fillSettings() {
+  if (!state) return;
   draft = structuredClone(state.data.settings);
   draft.userRules = draft.userRules || [];
   renderPresets();
@@ -587,18 +645,19 @@ function fillSettings() {
     $("appScope").value = draft.appScope || "";
     $("proxyPort").value = draft.proxyPort;
   }
-  $("about").textContent = `nevio ${info.version} · протокол cypher · данные: ${info.dataDir}`;
+  $("about").textContent = `nevio ${info.version}. Данные лежат в ${info.dataDir}`;
   setDirty(false);
 }
 
 function renderPresets() {
   $("presetList").replaceChildren(...info.presets.map((p) => {
-    const n = el("div", { class: "preset" + (p.id === draft.routing ? " selected" : ""), role: "radio", tabindex: "0", "aria-checked": String(p.id === draft.routing) },
-      el("span", { class: "radio" }),
-      el("div", {}, el("b", {}, p.name), el("small", {}, p.description)));
-    n.addEventListener("click", () => { draft.routing = p.id; setDirty(true); renderPresets(); });
-    n.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); n.click(); document.querySelector(".preset.selected")?.focus(); } });
-    return n;
+    const radio = el("input", { type: "radio", name: "preset", checked: p.id === draft.routing });
+    radio.addEventListener("change", () => {
+      draft.routing = p.id;
+      setDirty(true);
+      $("defaultBox").classList.toggle("hidden", p.id !== "custom");
+    });
+    return el("label", { class: "item preset" }, radio, el("span", {}, p.name, el("small", {}, p.description)));
   }));
   $("defaultBox").classList.toggle("hidden", draft.routing !== "custom");
 }
@@ -608,22 +667,21 @@ const APP_ACTIONS_MOBILE = [["direct", "Мимо VPN"], ["proxy", "Через VP
 function renderApps() {
   const apps = draft.userRules.map((r, i) => [r, i]).filter(([r]) => r.type === "process");
   if (!apps.length) {
-    $("appList").replaceChildren(el("div", { class: "empty-row" }, info.mobile
-      ? "Например, банк — «Мимо VPN»: он не увидит VPN."
-      : "Например, dota2.exe — напрямую, чтобы игра шла без VPN."));
+    $("appList").replaceChildren(el("p", { class: "empty" }, info.mobile
+      ? "Можно пустить мимо VPN, например, банк, и он VPN не увидит."
+      : "Можно пустить напрямую, например, dota2.exe, чтобы игра шла без VPN."));
     return;
   }
   $("appList").replaceChildren(...apps.map(([r, i]) => el("div", { class: "app" },
-    el("span", { class: "app-icon" }, ((appLabels[r.value] || r.value)[0] || "?")),
     el("span", { class: "app-name", title: r.value }, appLabels[r.value] || r.value),
     select(info.mobile ? APP_ACTIONS_MOBILE : ACTIONS, r.action, (v) => { r.action = v; }),
-    el("button", { class: "icon-btn", title: "Убрать", "aria-label": "Убрать приложение", onclick: () => { draft.userRules.splice(i, 1); setDirty(true); renderApps(); } }, "✕"))));
+    iconButton("remove", "Убрать приложение", () => { draft.userRules.splice(i, 1); setDirty(true); renderApps(); renderRules(); }))));
 }
 
 function renderRules() {
   const rules = draft.userRules.map((r, i) => [r, i]).filter(([r]) => r.type !== "process");
   if (!rules.length) {
-    $("ruleList").replaceChildren(el("div", { class: "empty-row" }, "Правил пока нет. Добавьте правило, чтобы отправить сайт, сеть или порт через VPN или мимо него."));
+    $("ruleList").replaceChildren(el("p", { class: "empty" }, "Здесь можно отправить отдельный сайт, сеть или порт через VPN или мимо него."));
     return;
   }
   $("ruleList").replaceChildren(...rules.map(([r, i]) => {
@@ -634,8 +692,8 @@ function renderRules() {
     return el("div", { class: "rule" },
       select(RULE_TYPES.map((t) => [t[0], t[1]]), r.type, (v) => { r.type = v; renderRules(); }),
       input,
-      select(ACTIONS_SHORT, r.action, (v) => { r.action = v; }),
-      el("button", { class: "icon-btn", title: "Удалить", "aria-label": "Удалить правило", onclick: () => { draft.userRules.splice(i, 1); setDirty(true); renderRules(); } }, "✕"));
+      select(ACTIONS, r.action, (v) => { r.action = v; }),
+      iconButton("remove", "Удалить правило", () => { draft.userRules.splice(i, 1); setDirty(true); renderRules(); renderApps(); }));
   }));
 }
 
@@ -662,10 +720,9 @@ function addApp(name) {
 function renderPicker() {
   const q = $("pickerSearch").value.trim().toLowerCase();
   const list = processes.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.label || "").toLowerCase().includes(q)).slice(0, 300);
-  $("pickerList").replaceChildren(...(list.length ? list.map((p) => el("div", { class: "pick", onclick: () => addApp(p.name) },
-    el("span", { class: "app-icon" }, (p.label || p.name)[0] || "?"),
-    el("span", {}, p.label || p.name, p.label ? el("small", {}, " " + p.name) : "")))
-    : [el("div", { class: "empty-row" }, info.mobile ? "Не найдено — добавьте по имени пакета." : "Не найдено среди запущенных — добавьте по имени файла.")]));
+  $("pickerList").replaceChildren(...(list.length ? list.map((p) => el("button", { class: "pick", onclick: () => addApp(p.name) },
+    p.label || p.name, p.label ? el("small", {}, " " + p.name) : null))
+    : [el("p", { class: "empty" }, info.mobile ? "Такого приложения нет. Можно добавить по имени пакета." : "Среди запущенных такой программы нет. Можно добавить по имени файла.")]));
 }
 $("addAppBtn").addEventListener("click", async () => {
   $("pickerSearch").value = "";
@@ -679,6 +736,7 @@ $("pickerSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") ad
 $("pickerManual").addEventListener("click", () => addApp($("pickerSearch").value));
 $("pickerClose").addEventListener("click", () => $("picker").classList.add("hidden"));
 $("picker").addEventListener("click", (e) => { if (e.target.id === "picker") $("picker").classList.add("hidden"); });
+$("picker").addEventListener("keydown", (e) => { if (e.key === "Escape") $("picker").classList.add("hidden"); });
 
 function renderGeo() {
   const sel = $("geoSource");
@@ -686,7 +744,7 @@ function renderGeo() {
   sel.value = draft.geoSource || "custom";
   const showCustom = () => {
     const g = info.geoSources.find((x) => x.id === sel.value);
-    $("geoNote").textContent = g ? g.note : "любые файлы в формате Xray";
+    $("geoNote").textContent = g ? g.note : "Любые файлы в формате Xray";
     $("geoCustom").classList.toggle("hidden", !!g);
   };
   sel.onchange = () => { draft.geoSource = sel.value; setDirty(true); showCustom(); };
@@ -694,11 +752,13 @@ function renderGeo() {
   $("geositeUrl").value = draft.geositeUrl;
   $("geoipUrl").value = draft.geoipUrl;
   $("geoInterval").value = String(draft.geoAuto ? (draft.geoIntervalHours || 24) : 0);
-  $("geoUpdated").textContent = state.haveGeo ? "Обновлены " + ago(draft.geoUpdated) : "Ещё не загружены";
+  $("geoUpdated").textContent = state.haveGeo ? "Последний раз: " + ago(draft.geoUpdated) : "Ещё не скачаны, это произойдёт при первом подключении";
 }
 
-document.querySelectorAll("#view-settings input, #view-settings select, #view-settings textarea")
-  .forEach((i) => i.addEventListener("input", () => { setDirty(true); }));
+document.querySelectorAll("#view-settings input, #view-settings select, #view-settings textarea").forEach((i) => {
+  if (i.id !== "disguise") i.addEventListener("input", () => setDirty(true)); // the icon changes at once
+});
+$("revertBtn").addEventListener("click", fillSettings);
 
 $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
   const s = draft;
@@ -729,15 +789,16 @@ $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
     s.appScope = $("appScope").value;
     s.proxyPort = Number($("proxyPort").value);
   }
-  await api("settings", s);
+  const r = await api("settings", s);
+  geoCats = null; // the source may have changed
   setDirty(false);
-  toast(state.status === "connected" ? "Сохранено. Переподключаюсь…" : "Сохранено");
+  toast(r.reconnected ? "Сохранено, nevio переподключился" : "Сохранено");
   await refresh();
   fillSettings();
 }));
 
 $("geoBtn").addEventListener("click", (e) => busy(e.target, async () => {
-  toast("Загружаю базы geosite и geoip…");
+  toast("Скачиваю базы, это около 100 МБ");
   await api("geo/update", {});
   geoCats = null; // new files, new category list
   toast("Базы обновлены");
@@ -769,21 +830,34 @@ $("copyLogs").addEventListener("click", async () => {
 
 // --- loop -------------------------------------------------------------------------------------
 
-async function refresh() {
-  try {
-    state = await api("state");
-  } catch (e) {
-    return;
+let refreshing = null;
+function refresh() {
+  // One request at a time; whoever asks meanwhile waits for a fresh one.
+  if (refreshing) {
+    if (!refreshing.next) refreshing.next = refreshing.then(() => refresh());
+    return refreshing.next;
   }
-  renderHome();
-  renderServers();
+  const p = (async () => {
+    try {
+      state = await api("state");
+      offline = false;
+    } catch (e) {
+      offline = e.code === "offline";
+    }
+    if (!state) return;
+    renderHome();
+    renderServers();
+  })();
+  refreshing = p;
+  return p.finally(() => { if (refreshing === p) refreshing = null; });
 }
 
 async function main() {
   info = await api("info");
   if (info.mobile) setupMobile();
   await refresh();
-  setInterval(refresh, 1000);
-  setInterval(pollLogs, 1000);
+  setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 1000);
+  setInterval(() => { if (!document.hidden) pollLogs(); }, 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 }
 main().catch((e) => toast(e.message, true));

@@ -3,155 +3,156 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>nevio</title>
-<link rel="icon" href="logo.png">
+<link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="style.css">
+<script>if (window.NevioAndroid) document.documentElement.classList.add("android");</script>
 </head>
 <body>
 <div id="app">
   <header class="top">
-    <div class="brand"><img class="logo" src="logo.png" alt="" aria-hidden="true">nevio</div>
-    <div id="modeChip" class="chip"></div>
+    <img id="logo" class="logo" src="logo.svg" alt="nevio">
+    <nav class="tabs">
+      <button data-view="home" class="tab active">Главная</button>
+      <button data-view="servers" class="tab">Серверы</button>
+      <button data-view="settings" class="tab">Настройки</button>
+      <button data-view="logs" class="tab">Логи</button>
+    </nav>
   </header>
 
   <main>
     <!-- Home -->
     <section id="view-home" class="view active">
-      <div id="banner" class="banner hidden"></div>
+      <div id="banner" class="banner hidden" role="alert">
+        <b id="bannerTitle"></b>
+        <span id="bannerText"></span>
+        <div id="bannerActions" class="row hidden">
+          <button id="elevateBtn" class="btn small">Перезапустить с правами</button>
+          <button id="stayProxyBtn" class="btn small">Остаться в режиме «Прокси»</button>
+        </div>
+      </div>
 
-      <div class="power-wrap">
-        <button id="power" class="power off" aria-label="Подключить">
-          <span class="ring"></span>
-          <svg viewBox="0 0 24 24" class="power-icon" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.8a8 8 0 1 0 11.4 0" /></svg>
+      <div id="conn" class="conn">
+        <div id="statusText" class="status-text" role="status">Не подключено</div>
+        <div id="statusNote" class="status-note"></div>
+        <div id="traffic" class="traffic hidden">
+          <div><span>Скачано</span><b id="downTotal"></b><small id="downRate"></small></div>
+          <div><span>Отправлено</span><b id="upTotal"></b><small id="upRate"></small></div>
+        </div>
+        <div id="afNote" class="af-note hidden">Оператор замораживает соединения, поэтому nevio часто открывает новые. Скорость будет ниже обычной.</div>
+        <button id="power" class="btn big primary">Подключить</button>
+      </div>
+
+      <div class="rows">
+        <div class="field">
+          <span class="key">Режим</span>
+          <div class="val">
+            <div class="segmented" role="group" aria-label="Режим">
+              <button data-mode="proxy" class="seg">Прокси</button>
+              <button data-mode="tun" class="seg">Весь трафик</button>
+            </div>
+            <small id="modeHint"></small>
+          </div>
+        </div>
+        <button id="serverCard" class="field">
+          <span class="key">Сервер</span>
+          <span class="val"><span id="serverName"></span><small id="serverHost"></small></span>
+          <span id="serverPing"></span>
         </button>
-        <div id="statusText" class="status-text">Не подключено</div>
-        <div id="timer" class="timer">&nbsp;</div>
-        <div id="afBadge" class="af-badge hidden" title="Оператор связи «замораживал» соединения, поэтому трафик идёт короткими соединениями. Скорость будет ниже обычной.">Включена защита от заморозки</div>
+        <button id="routingCard" class="field">
+          <span class="key">Правила</span>
+          <span class="val"><span id="routingName"></span><small id="routingNote"></small></span>
+        </button>
       </div>
 
-      <div class="speeds">
-        <div class="speed"><span class="arrow up">↑</span><div><b id="upRate">0 Б/с</b><small id="upTotal">0 Б</small></div></div>
-        <div class="speed"><span class="arrow down">↓</span><div><b id="downRate">0 Б/с</b><small id="downTotal">0 Б</small></div></div>
-      </div>
-
-      <div class="segmented" role="tablist" aria-label="Режим">
-        <button data-mode="proxy" class="seg">Прокси</button>
-        <button data-mode="tun" class="seg">Весь трафик (TUN)</button>
-      </div>
-
-      <div id="proxyCard" class="card proxy-card hidden">
-        <div class="label">Прокси для приложений (без VPN)</div>
+      <div id="proxyCard" class="proxy-card hidden">
+        <h3>Адрес прокси</h3>
         <div class="mono" id="proxyAddr"></div>
-        <small class="hint-inline">SOCKS5-прокси с паролем для любого приложения, которое умеет работать через прокси. В Telegram нажмите кнопку ниже или откройте Настройки → Данные и память → Прокси.</small>
-        <div class="row"><a id="proxyTg" class="btn primary small" href="#">Открыть в Telegram</a><button id="proxyCopy" class="btn ghost small">Скопировать</button></div>
+        <p class="hint">SOCKS5 с паролем, для любого приложения, где можно указать прокси. В Telegram хватит кнопки ниже, вручную это Настройки → Данные и память → Прокси.</p>
+        <div class="row"><a id="proxyTg" class="btn" href="#">Открыть в Telegram</a><button id="proxyCopy" class="btn">Скопировать</button></div>
       </div>
-
-      <button id="serverCard" class="card server-card">
-        <div class="server-main">
-          <div class="label">Сервер</div>
-          <div id="serverName" class="server-name">—</div>
-          <div id="serverHost" class="server-host"></div>
-        </div>
-        <div id="serverPing"></div>
-        <span class="chev">›</span>
-      </button>
-
-      <button id="routingCard" class="card routing-card">
-        <div class="server-main">
-          <div class="label">Маршрутизация</div>
-          <div id="routingName" class="server-name">—</div>
-        </div>
-        <span class="chev">›</span>
-      </button>
     </section>
 
     <!-- Servers -->
     <section id="view-servers" class="view">
-      <h2>Серверы</h2>
-      <div class="card import">
-        <textarea id="importText" rows="2" placeholder="Вставьте ссылку cypher:// или адрес подписки https://…"></textarea>
-        <div class="row">
-          <button id="pasteBtn" class="btn ghost">Вставить</button>
-          <button id="importBtn" class="btn primary">Добавить</button>
-        </div>
-      </div>
-      <div class="row toolbar">
-        <button id="pingBtn" class="btn ghost small">Проверить пинг</button>
-        <button id="refreshSubsBtn" class="btn ghost small">Обновить подписки</button>
+      <label class="import-label" for="importText">Ссылка cypher:// или адрес подписки</label>
+      <textarea id="importText" rows="2" spellcheck="false" placeholder="cypher://…"></textarea>
+      <div class="row">
+        <button id="importBtn" class="btn primary">Добавить</button>
+        <button id="pasteBtn" class="btn">Вставить из буфера</button>
       </div>
       <div id="serverList"></div>
+      <div id="serverTools" class="row tools">
+        <button id="pingBtn" class="btn small">Проверить пинг</button>
+        <button id="refreshSubsBtn" class="btn small">Обновить подписки</button>
+      </div>
     </section>
 
     <!-- Settings -->
     <section id="view-settings" class="view">
-      <h2>Настройки</h2>
-
-      <h3>Маршрутизация</h3>
-      <div id="presetList" class="presets"></div>
-      <div id="defaultBox" class="card list hidden">
+      <h3 id="routingHead">Что пускать через VPN</h3>
+      <div id="presetList" class="rows" role="radiogroup" aria-labelledby="routingHead"></div>
+      <div id="defaultBox" class="rows hidden">
         <label class="item"><span>Всё остальное</span>
           <select id="defaultAction"><option value="proxy">Через VPN</option><option value="direct">Напрямую</option></select></label>
       </div>
 
       <div id="stealthBox" class="hidden">
         <h3>Скрытность VPN</h3>
-        <div class="card list">
-          <label class="item"><span>Скрывать VPN от российских приложений<small>Госуслуги, банки, маркетплейсы, операторы, VK, MAX и другие идут мимо VPN: для них VPN не включён, и они видят ваш обычный IP. <a href="#" id="ruAppsShow">Список</a></small></span><input type="checkbox" id="hideRuApps" class="switch"></label>
-          <div id="ruAppsList" class="item-details hidden mono small"></div>
-          <label class="item"><span>Через VPN идут<small>«Только выбранные» — в VPN попадают только приложения с действием «Через VPN»; остальные его не видят</small></span>
-            <select id="appScope"><option value="">все приложения, кроме «Мимо VPN»</option><option value="selected">только выбранные приложения</option></select></label>
-          <label class="item"><span>Значок и название<small>Так nevio будет выглядеть на рабочем столе. Значок меняется сразу, но лаунчер иногда обновляет его через несколько секунд</small></span>
+        <div class="rows">
+          <label class="item"><span>Скрывать VPN от российских приложений<small>Госуслуги, банки, маркетплейсы, операторы, VK, MAX и другие идут мимо VPN: они не видят, что он включён, и видят ваш обычный IP. <a href="#" id="ruAppsShow">Список</a></small></span><input type="checkbox" id="hideRuApps"></label>
+          <div id="ruAppsList" class="item-details hidden mono"></div>
+          <label class="item"><span>Через VPN идут<small>«Все» не касается тех, что стоят «Мимо VPN». «Только выбранные» пускает в VPN лишь приложения с действием «Через VPN»</small></span>
+            <select id="appScope"><option value="">Все</option><option value="selected">Только выбранные</option></select></label>
+          <label class="item"><span>Значок и название<small>Так nevio выглядит на рабочем столе телефона. Лаунчер может обновить значок не сразу</small></span>
             <select id="disguise"><option value="default">nevio</option><option value="notes">Заметки</option><option value="calc">Калькулятор</option></select></label>
-          <label class="item"><span>Порт прокси<small>Для режима «Прокси (без VPN)». Логин и пароль nevio придумает сам</small></span><input type="number" id="proxyPort" min="1024" max="65535"></label>
+          <label class="item"><span>Порт прокси<small>Для режима «Прокси». Логин и пароль nevio придумает сам</small></span><input type="number" id="proxyPort" min="1024" max="65535"></label>
         </div>
-        <small class="hint">Что видно другим приложениям и как спрятаться лучше — в документации, раздел «Android: скрытность».</small>
+        <p class="hint">Что о VPN могут узнать другие приложения, подробно описано в документации, раздел «Скрытность VPN».</p>
       </div>
 
       <h3>Приложения</h3>
-      <div class="card list">
-        <div id="appList"></div>
-        <div class="item"><span class="hint-inline" id="appsHint">Работает в режиме «Весь трафик». В режиме «Прокси» — только для программ, которые сами ходят через прокси.</span></div>
-        <div class="item end"><button id="addAppBtn" class="btn ghost small">+ Добавить приложение</button></div>
-      </div>
+      <div id="appList" class="rows"></div>
+      <div class="row"><button id="addAppBtn" class="btn small">Добавить приложение</button></div>
+      <p class="hint" id="appsHint">Полностью работает в режиме «Весь трафик». В режиме «Прокси» действует только на программы, которые сами ходят через прокси.</p>
 
       <h3>Мои правила</h3>
-      <div class="card list">
-        <div id="ruleList"></div>
-        <div class="item end"><button id="addRuleBtn" class="btn ghost small">+ Добавить правило</button></div>
-      </div>
-      <small class="hint">Сначала проверяются приложения, затем правила сверху вниз, затем выбранный пресет. Несколько значений в строке — через запятую.</small>
-      <details class="card item-details">
-        <summary>Расширенные правила (JSON, формат Xray)</summary>
-        <textarea id="customRules" rows="8" spellcheck="false" class="mono"></textarea>
-        <small class="hint">Пример: [{"domain":["geosite:google"],"port":"443","outbound":"proxy"}]. Проверяются после «Моих правил».</small>
+      <div id="ruleList" class="rows"></div>
+      <div class="row"><button id="addRuleBtn" class="btn small">Добавить правило</button></div>
+      <p class="hint">Порядок такой: приложения, потом эти правила сверху вниз, потом выбранный выше набор. Несколько значений пишите через запятую.</p>
+      <details>
+        <summary>Правила в формате Xray (JSON)</summary>
+        <textarea id="customRules" rows="8" spellcheck="false" class="mono" aria-label="Правила в формате Xray"></textarea>
+        <p class="hint">Проверяются после «Моих правил». Например: <span class="mono">[{"domain":["geosite:google"],"port":"443","outbound":"proxy"}]</span></p>
       </details>
 
       <h3>Подключение</h3>
-      <div class="card list">
-        <label class="item"><span>Системный прокси Windows<small>Включать автоматически в режиме «Прокси»</small></span><input type="checkbox" id="sysProxy" class="switch"></label>
-        <label class="item"><span>Отпечаток TLS<small>Под какой браузер маскируется подключение. «Случайный» выбирается один раз для каждого сервера и потом не меняется</small></span>
+      <div class="rows">
+        <label class="item"><span>Включать системный прокси Windows<small>В режиме «Прокси». При отключении прежние настройки вернутся</small></span><input type="checkbox" id="sysProxy"></label>
+        <label class="item"><span>Отпечаток TLS<small>Под какой браузер маскируется подключение. «Случайный» выбирается для сервера один раз и потом не меняется</small></span>
           <select id="fingerprint">
-            <option value="">Firefox (по умолчанию)</option>
+            <option value="">Firefox (обычный)</option>
             <option value="chrome">Chrome</option>
             <option value="safari">Safari</option>
             <option value="edge">Edge</option>
             <option value="ios">iOS</option>
             <option value="android">Android</option>
             <option value="random">Случайный</option>
-            <option value="link">Как в ссылке сервера</option>
+            <option value="link">Как в ссылке</option>
           </select></label>
-        <label class="item"><span>Соединения<small>«Одно соединение» держит ровно одно подключение к серверу: без замены соединений внахлёст и без защиты от заморозки</small></span>
+        <label class="item"><span>Соединения<small>«Одно» держит ровно одно подключение к серверу. Защита от заморозки с ним не работает</small></span>
           <select id="connMode">
             <option value="">Пул с ротацией</option>
             <option value="single">Одно соединение</option>
           </select></label>
-        <label class="item"><span>Защита от заморозки<small>Если оператор «замораживает» трафик, nevio переходит на короткие соединения</small></span>
+        <label class="item"><span>Защита от заморозки<small>Если оператор замораживает трафик, nevio переходит на короткие соединения</small></span>
           <select id="antiFreeze">
             <option value="">Авто</option>
             <option value="on">Всегда</option>
             <option value="off">Выключена</option>
           </select></label>
-        <label class="item"><span>Скорость защиты<small>Чем больше соединений, тем быстрее, но некоторые провайдеры блокируют за частые подключения</small></span>
+        <label class="item"><span>Скорость защиты<small>Чем больше соединений, тем быстрее, но некоторые провайдеры за частые подключения блокируют</small></span>
           <select id="antiFreezeRate">
             <option value="0">Осторожно</option>
             <option value="20">Быстрее</option>
@@ -161,61 +162,55 @@
         <label class="item"><span>Порт HTTP</span><input type="number" id="httpPort" min="1" max="65535"></label>
       </div>
 
-      <h3>Базы geosite / geoip</h3>
-      <div class="card list">
+      <h3>Базы geosite и geoip</h3>
+      <div class="rows">
         <label class="item"><span>Источник<small id="geoNote"></small></span><select id="geoSource"></select></label>
         <div id="geoCustom" class="item-details hidden">
-          <label class="label" for="geositeUrl">Ссылка на geosite.dat</label><input id="geositeUrl" type="url" placeholder="https://…/geosite.dat">
-          <label class="label" for="geoipUrl">Ссылка на geoip.dat</label><input id="geoipUrl" type="url" placeholder="https://…/geoip.dat">
+          <label for="geositeUrl">Ссылка на geosite.dat</label><input id="geositeUrl" type="url" placeholder="https://…/geosite.dat">
+          <label for="geoipUrl">Ссылка на geoip.dat</label><input id="geoipUrl" type="url" placeholder="https://…/geoip.dat">
         </div>
-        <label class="item"><span>Обновлять</span>
+        <label class="item"><span>Обновлять<small id="geoUpdated"></small></span>
           <select id="geoInterval">
             <option value="6">каждые 6 часов</option><option value="12">каждые 12 часов</option>
             <option value="24">раз в сутки</option><option value="72">раз в 3 дня</option>
             <option value="168">раз в неделю</option><option value="0">не обновлять</option>
           </select></label>
-        <div class="item"><span>Обновить сейчас<small id="geoUpdated">—</small></span><button id="geoBtn" class="btn ghost small">Обновить</button></div>
       </div>
+      <div class="row"><button id="geoBtn" class="btn small">Обновить сейчас</button></div>
 
-      <h3>Приложение</h3>
-      <div class="card list">
-        <label class="item"><span>Запускать вместе с Windows</span><input type="checkbox" id="autostart" class="switch"></label>
-        <label class="item"><span>Подключаться при запуске</span><input type="checkbox" id="autoConnect" class="switch"></label>
-        <label class="item"><span>Подробность логов</span>
-          <select id="logLevel"><option value="error">Ошибки</option><option value="warn">Предупреждения</option><option value="info">Обычная</option><option value="debug">Отладка</option></select></label>
+      <h3>Программа</h3>
+      <div class="rows">
+        <label class="item"><span>Запускать вместе с Windows</span><input type="checkbox" id="autostart"></label>
+        <label class="item"><span>Подключаться при запуске</span><input type="checkbox" id="autoConnect"></label>
+        <label class="item"><span>Что писать в логи</span>
+          <select id="logLevel"><option value="error">Ошибки</option><option value="warn">Предупреждения</option><option value="info">Обычный набор</option><option value="debug">Всё, для отладки</option></select></label>
       </div>
-      <div class="save-bar"><span id="dirtyNote" class="dirty-note hidden">Есть несохранённые изменения</span><button id="saveBtn" class="btn primary">Сохранить</button></div>
       <p id="about" class="about"></p>
+      <div id="saveBar" class="save-bar hidden"><button id="saveBtn" class="btn primary">Сохранить</button><button id="revertBtn" class="btn">Не сохранять</button></div>
     </section>
 
     <!-- Logs -->
     <section id="view-logs" class="view">
-      <div class="row between"><h2>Логи</h2><button id="copyLogs" class="btn ghost small">Копировать</button></div>
-      <pre id="logBox" class="logs mono" data-empty="Пока здесь пусто. Записи появятся, когда nevio начнёт подключаться."></pre>
+      <pre id="logBox" class="logs mono" tabindex="0" data-empty="Пока пусто. Записи появятся, когда nevio начнёт подключаться."></pre>
+      <div class="row"><button id="copyLogs" class="btn small">Скопировать всё</button></div>
     </section>
   </main>
 
-  <nav class="tabs">
-    <button data-view="home" class="tab active"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>Главная</button>
-    <button data-view="servers" class="tab"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Серверы</button>
-    <button data-view="settings" class="tab"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Настройки</button>
-    <button data-view="logs" class="tab"><svg viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg>Логи</button>
-  </nav>
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <div id="suggest" class="suggest hidden" role="listbox"></div>
   <div id="dialog" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="dialogTitle" aria-describedby="dialogText">
-    <div class="modal-box dialog-box">
-      <b id="dialogTitle" class="dialog-title"></b>
-      <p id="dialogText" class="dialog-text"></p>
-      <div class="row end"><button id="dialogCancel" class="btn ghost">Отмена</button><button id="dialogOk" class="btn danger">Удалить</button></div>
+    <div class="modal-box">
+      <b id="dialogTitle"></b>
+      <p id="dialogText"></p>
+      <div class="row end"><button id="dialogCancel" class="btn">Отмена</button><button id="dialogOk" class="btn danger">Удалить</button></div>
     </div>
   </div>
   <div id="picker" class="modal hidden" role="dialog" aria-modal="true" aria-label="Выбор приложения">
-    <div class="modal-box">
-      <div class="row between"><b>Добавить приложение</b><button id="pickerClose" class="icon-btn" aria-label="Закрыть">✕</button></div>
-      <input id="pickerSearch" type="text" placeholder="Поиск или имя файла, например dota2.exe">
+    <div class="modal-box picker-box">
+      <b>Какое приложение добавить?</b>
+      <input id="pickerSearch" type="text" placeholder="Название или файл, например dota2.exe">
       <div id="pickerList" class="picker-list"></div>
-      <div class="row end"><button id="pickerManual" class="btn primary small">Добавить по имени</button></div>
+      <div class="row end"><button id="pickerClose" class="btn">Отмена</button><button id="pickerManual" class="btn primary">Добавить по имени</button></div>
     </div>
   </div>
 </div>
