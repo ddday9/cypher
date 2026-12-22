@@ -85,14 +85,13 @@ function el(tag, attrs = {}, ...children) {
 }
 
 const ICONS = {
-  copy: '<path d="M5.5 5.5v-3h8v8h-3M2.5 5.5h8v8h-8z"/>',
-  remove: '<path d="M3 4.5h10M6 4.5v-2h4v2M4.5 4.5l.5 9h6l.5-9"/>',
-  refresh: '<path d="M13 8a5 5 0 1 1-1.6-3.7M13 2v3h-3"/>',
+  more: '<path d="M11 4.500v.01M11 11v.01M11 17.500v.01" stroke-width="3.400"/>',
+  remove: '<path d="M5.500 5.500l11 11M16.500 5.500l-11 11"/>',
 };
 function iconButton(icon, label, onclick, key) {
   const b = el("button", { class: "icon-btn", title: label, "aria-label": label, onclick });
   if (key) b.dataset.key = key;
-  b.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true">' + ICONS[icon] + "</svg>";
+  b.innerHTML = '<svg viewBox="0 0 22 22" aria-hidden="true">' + ICONS[icon] + "</svg>";
   return b;
 }
 
@@ -148,28 +147,41 @@ function toast(msg, isErr) {
 function pingBadge(ms) {
   if (ms === undefined) return el("span", { class: "ping" });
   if (ms < 0) return el("span", { class: "ping bad" }, "нет связи");
-  const cls = ms < 120 ? "good" : ms < 300 ? "mid" : "bad";
-  return el("span", { class: "ping " + cls }, ms < 1 ? "<1 мс" : ms + " мс");
+  return el("span", { class: "ping" + (ms >= 300 ? " slow" : "") }, ms < 1 ? "<1 мс" : ms + " мс");
+}
+
+// option is one line of a sheet: a big rounded button.
+function option(name, note, attrs = {}) {
+  const { selected, ...rest } = attrs;
+  const b = el("button", { class: "opt" + (selected ? " sel" : ""), ...rest },
+    el("span", {}, el("span", { class: "opt-name" }, name), note ? el("small", {}, note) : null));
+  if (selected !== undefined) b.setAttribute("aria-pressed", String(selected));
+  return b;
 }
 
 // ask shows an in-app confirmation instead of the browser's confirm(): the
 // native dialog looks foreign in WebView2, and Android's WebView without a
-// WebChromeClient answers "no" to it silently.
-function ask(title, text, okLabel = "Удалить") {
+// WebChromeClient answers "no" to it silently. The answer is true, false, or
+// null when the question was dismissed.
+let dismissDialog = null;
+function ask(title, text, { ok = "Удалить", cancel = "Отмена", danger = true } = {}) {
   return new Promise((resolve) => {
-    const d = $("dialog");
+    const d = $("dialog"), before = document.activeElement;
     $("dialogTitle").textContent = title;
     $("dialogText").textContent = text;
-    $("dialogOk").textContent = okLabel;
-    const done = (yes) => {
+    $("dialogOk").textContent = ok;
+    $("dialogOk").className = "btn " + (danger ? "danger" : "primary");
+    $("dialogCancel").textContent = cancel;
+    const done = (answer) => {
       d.classList.add("hidden");
-      d.onclick = $("dialogOk").onclick = $("dialogCancel").onclick = d.onkeydown = null;
-      resolve(yes);
+      d.onclick = $("dialogOk").onclick = $("dialogCancel").onclick = dismissDialog = null;
+      before?.focus();
+      resolve(answer);
     };
     $("dialogOk").onclick = () => done(true);
     $("dialogCancel").onclick = () => done(false);
-    d.onclick = (e) => { if (e.target === d) done(false); };
-    d.onkeydown = (e) => { if (e.key === "Escape") done(false); };
+    dismissDialog = () => done(null);
+    d.onclick = (e) => { if (e.target === d) done(null); };
     d.classList.remove("hidden");
     $("dialogCancel").focus();
   });
@@ -182,27 +194,109 @@ async function busy(btn, fn) {
 
 function handleError(e) {
   // "canceled": a newer click replaced this one. "need_elevation" stays in
-  // the state, and the banner on the home tab explains it.
+  // the state, and the home screen explains it.
   if (e.code === "canceled") return;
-  if (e.code === "need_elevation") { show("home"); refresh(); return; }
+  if (e.code === "need_elevation") { closeSheets(); show("home"); refresh(); return; }
   toast(e.message, true);
 }
 
 // --- navigation ------------------------------------------------------------------
 
-function show(view) {
-  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
-  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === view));
-  if (view === "settings" && !settingsDirty) fillSettings();
-  if (view === "logs") pollLogs(true);
+let view = "home";
+function show(name) {
+  view = name;
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+  if (name === "settings" && !settingsDirty) fillSettings();
+  if (name === "logs") pollLogs(true);
+  paintBars();
 }
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => show(t.dataset.view)));
-$("serverCard").addEventListener("click", () => show("servers"));
-$("routingCard").addEventListener("click", () => show("settings"));
+
+// Sheets open over the current screen; a sheet opened from another one
+// returns to it.
+const sheets = [];
+let sheetOpener = null;
+function showSheet() {
+  const top = sheets[sheets.length - 1];
+  $("sheets").classList.toggle("open", Boolean(top));
+  $("page").inert = Boolean(top);
+  if (top) {
+    document.querySelectorAll(".sheet").forEach((x) => x.classList.toggle("active", x.id === "sheet-" + top));
+    $("sheet-" + top).focus();
+  } else sheetOpener?.focus();
+  paintBars();
+}
+function openSheet(name) {
+  if (!sheets.length) sheetOpener = document.activeElement;
+  sheets.push(name);
+  showSheet();
+}
+function closeSheet() { sheets.pop(); showSheet(); }
+function closeSheets() { if (sheets.length) { sheets.length = 0; showSheet(); } }
+$("sheets").addEventListener("click", (e) => { if (e.target === $("sheets")) closeSheets(); });
+
+async function leaveSettings() {
+  if (settingsDirty) {
+    const save = await ask("Сохранить изменения?", "Вы поменяли настройки, но ещё не сохранили их.", { ok: "Сохранить", cancel: "Не сохранять", danger: false });
+    if (save === null) return;
+    if (save) {
+      await busy($("saveBtn"), saveSettings);
+      if (settingsDirty) return; // refused, the message says why
+    }
+    setDirty(false);
+  }
+  show("home");
+}
+
+// goBack undoes the last step: Escape, the back arrow and Android's back
+// button all end up here. False means there is nothing left to close.
+function goBack() {
+  if (suggestFor) closeSuggest();
+  else if (dismissDialog) dismissDialog();
+  else if (!$("picker").classList.contains("hidden")) $("picker").classList.add("hidden");
+  else if (sheets.length) closeSheet();
+  else if (view === "logs") show("settings");
+  else if (view === "settings") leaveSettings();
+  else return false;
+  return true;
+}
+window.nevioBack = goBack;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && goBack()) e.preventDefault(); });
+document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", goBack));
+
+// The title bar on Windows takes the colour of the top of the page, and the
+// icons of Android's system bars turn dark over a light page.
+let barsShown = "";
+function paintBars() {
+  const day = document.documentElement.classList.contains("day");
+  const top = getComputedStyle(document.documentElement).getPropertyValue(view === "home" ? "--sky" : "--bg").trim();
+  if (top + day === barsShown) return;
+  barsShown = top + day;
+  bridge?.lightBars(day);
+  window.nevioBars?.(top, !day);
+}
+
+function openServers() {
+  const any = (state?.data.profiles || []).length || (state?.data.subscriptions || []).length;
+  openSheet(any ? "servers" : "add");
+  if (!any) $("importText").focus();
+}
+
+$("settingsBtn").addEventListener("click", () => show("settings"));
+$("logsBtn").addEventListener("click", () => show("logs"));
+$("serverCard").addEventListener("click", openServers);
+$("addBtn").addEventListener("click", () => { openSheet("add"); $("importText").focus(); });
+$("modeCard").addEventListener("click", () => { renderModes(); openSheet("mode"); });
+$("proxyInfo").addEventListener("click", () => { renderModes(); openSheet("mode"); });
+$("routingCard").addEventListener("click", () => { renderRouting(); openSheet("routing"); });
+$("ownRulesBtn").addEventListener("click", () => {
+  closeSheets();
+  show("settings");
+  $("appsHead").scrollIntoView();
+});
 
 // --- home ----------------------------------------------------------------------------
 
-let connecting = false; // a click on "Подключить" that has no answer yet
+let connecting = false; // a click on the tunnel that has no answer yet
 let offline = false;    // the program behind this page does not answer
 
 $("power").addEventListener("click", async () => {
@@ -212,7 +306,7 @@ $("power").addEventListener("click", async () => {
     refresh();
     return;
   }
-  if (!(state.data.profiles || []).length) { show("servers"); $("importText").focus(); return; }
+  if (!(state.data.profiles || []).length) { openServers(); return; }
   connecting = true;
   renderHome();
   try { await api("connect", {}); } catch (e) {
@@ -222,30 +316,21 @@ $("power").addEventListener("click", async () => {
   refresh();
 });
 
-async function setMode(mode) {
-  try { await api("settings", { ...state.data.settings, mode }); } catch (e) { handleError(e); }
-  refresh();
+// change saves settings picked outside the settings screen, at once. The
+// answer comes only after the reconnection; until then "wished" keeps the
+// choice on the screen, whatever the polled state says.
+const wished = {};
+async function change(values) {
+  Object.assign(wished, values);
+  Object.assign(state.data.settings, values);
+  renderHome();
+  try { await api("settings", values); } catch (e) { handleError(e); }
+  for (const key in values) if (wished[key] === values[key]) delete wished[key];
+  await refresh();
 }
-document.querySelectorAll(".seg").forEach((b) => b.addEventListener("click", () => {
-  if (state && b.dataset.mode !== state.data.settings.mode) setMode(b.dataset.mode);
-}));
 
 $("elevateBtn").addEventListener("click", (e) => busy(e.target, () => api("elevate", {})));
-$("stayProxyBtn").addEventListener("click", () => setMode("proxy"));
-
-function renderBanner() {
-  const s = state, needRights = s.errorCode === "need_elevation";
-  const title = offline ? "Программа nevio закрыта или не отвечает"
-    : needRights ? "Нужны права администратора"
-    : s.error ? (s.status === "stopped" ? "Не получилось подключиться" : "Ошибка") : "";
-  $("banner").classList.toggle("hidden", !title || connecting);
-  $("banner").classList.toggle("info", needRights && !offline);
-  $("bannerTitle").textContent = title;
-  $("bannerText").textContent = offline ? "Запустите её ещё раз. Эта страница обновится сама, если связь вернётся."
-    : needRights ? "Без них Windows не разрешит направить в VPN трафик всех программ."
-    : sentence(s.error);
-  $("bannerActions").classList.toggle("hidden", !needRights || offline);
-}
+$("stayProxyBtn").addEventListener("click", () => change({ mode: "proxy" }));
 
 // The proxy or the VPN runs, but nothing gets through to the server.
 const SERVER_PROBLEMS = {
@@ -253,61 +338,100 @@ const SERVER_PROBLEMS = {
   rejected: ["Сервер не принял ключ", "Возможно, доступ отозвали или ссылка устарела. Ещё так бывает, когда на устройстве сбито время."],
 };
 
-const MODE_HINTS = {
-  proxy: "Браузер и программы, которые берут прокси из настроек Windows",
-  tun: "Все программы на компьютере, включая игры",
+const MODES = {
+  proxy: ["Прокси", "Браузер и программы, которые берут прокси из настроек Windows"],
+  tun: ["Весь трафик", "Все программы на компьютере, включая игры"],
 };
+
+function renderModes() {
+  const set = state.data.settings;
+  $("modeList").replaceChildren(...Object.entries(MODES).map(([mode, [name, note]]) => option(name, note, {
+    selected: mode === set.mode,
+    onclick: () => {
+      // On Android the proxy address appears right here, below the choice.
+      const stay = info.mobile && mode === "proxy";
+      if (!stay) closeSheets();
+      if (mode === state.data.settings.mode) return;
+      change({ mode });
+      if (stay) renderModes();
+    },
+  })));
+  if (info.mobile) renderProxyCard(set);
+}
+
+function renderRouting() {
+  const set = state.data.settings;
+  $("presetList").replaceChildren(...info.presets.map((p) => option(p.name, p.description, {
+    selected: p.id === set.routing,
+    onclick: () => {
+      if (p.id !== "custom") closeSheets();
+      if (p.id !== state.data.settings.routing) change({ routing: p.id });
+      if (p.id === "custom") renderRouting(); // it has one more question
+    },
+  })));
+  $("defaultBox").classList.toggle("hidden", set.routing !== "custom");
+  $("defaultAction").value = set.defaultAction || "proxy";
+}
+$("defaultAction").addEventListener("change", () => change({ defaultAction: $("defaultAction").value }));
 
 function renderHome() {
   const s = state, set = s.data.settings;
-  const profiles = s.data.profiles || [];
-  const sel = profiles.find((p) => p.id === s.data.selected);
+  const sel = (s.data.profiles || []).find((p) => p.id === s.data.selected);
   const status = connecting && s.status === "stopped" ? "connecting" : s.status;
   const on = status === "connected";
   const problem = on && SERVER_PROBLEMS[s.serverProblem];
   const works = on && !problem && !offline;
+  const needRights = !offline && status !== "connecting" && s.errorCode === "need_elevation";
 
-  renderBanner();
-  $("conn").classList.toggle("on", works);
-  $("logo").classList.toggle("on", works);
-  $("statusText").textContent = problem ? problem[0] : on ? "Подключено" : status === "connecting" ? "Подключаюсь…" : "Не подключено";
-  $("statusNote").textContent = problem ? problem[1] : on ? duration(Date.now() - Date.parse(s.since))
-    : status === "connecting" ? (s.busy && s.busy !== "Подключаюсь…" ? s.busy : "")
-    : sel ? "" : "Сначала добавьте сервер";
-  $("power").textContent = on ? "Отключить" : status === "connecting" ? "Отмена" : sel ? "Подключить" : "Добавить сервер";
-  $("power").classList.toggle("primary", status === "stopped");
-  $("afNote").classList.toggle("hidden", !(works && s.antiFreeze));
-
-  $("traffic").classList.toggle("hidden", !on || Boolean(problem));
-  if (on) {
-    const now = Date.now();
-    if (!prevTraffic || prevTraffic.since !== s.since) prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
-    const dt = (now - prevTraffic.t) / 1000;
-    if (dt >= 0.9 || !$("upRate").textContent) {
-      const rate = (a, b) => (dt ? bytes(Math.max(0, (a - b) / dt)) : "0 Б") + "/с";
-      $("upRate").textContent = rate(s.up, prevTraffic.up);
-      $("downRate").textContent = rate(s.down, prevTraffic.down);
-      prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
-    }
-    $("upTotal").textContent = bytes(s.up);
-    $("downTotal").textContent = bytes(s.down);
+  let title = "Не подключено", note = sel ? "Нажмите на тоннель" : "Сначала добавьте сервер";
+  if (offline) {
+    [title, note] = ["nevio не отвечает", "Программа закрыта. Запустите её ещё раз, и эта страница оживёт сама."];
+  } else if (status === "connecting") {
+    [title, note] = ["Подключаюсь…", s.busy && s.busy !== "Подключаюсь…" ? s.busy : "Нажмите, чтобы отменить"];
+  } else if (needRights) {
+    [title, note] = ["Нужны права администратора", "Без них Windows не разрешит направить в VPN трафик всех программ."];
+  } else if (problem) {
+    [title, note] = problem;
+  } else if (on) {
+    [title, note] = ["Подключено", s.error ? sentence(s.error) : duration(Date.now() - Date.parse(s.since))];
+  } else if (s.error) {
+    [title, note] = ["Не получилось подключиться", sentence(s.error)];
   }
 
-  document.querySelectorAll(".seg").forEach((b) => {
-    b.classList.toggle("active", b.dataset.mode === set.mode);
-    b.setAttribute("aria-pressed", String(b.dataset.mode === set.mode));
-  });
-  $("modeHint").textContent = MODE_HINTS[set.mode];
-  if (info.mobile) renderProxyCard(set);
+  const root = document.documentElement.classList;
+  root.toggle("day", works);
+  root.toggle("connecting", status === "connecting" && !offline);
+  root.toggle("problem", Boolean(problem) || needRights || offline || (Boolean(s.error) && status === "stopped"));
+  paintBars();
 
-  $("serverName").textContent = sel ? sel.name : "Не выбран";
-  $("serverHost").textContent = sel && !sel.name.startsWith(sel.server.replace(/:443$/, "")) ? sel.server : "";
+  if ($("statusText").textContent !== title) $("statusText").textContent = title; // read aloud on every change
+  $("statusNote").textContent = note;
+  $("power").setAttribute("aria-label", on ? "Отключить" : status === "connecting" ? "Отменить подключение" : sel ? "Подключить" : "Добавить сервер");
+  $("rights").classList.toggle("hidden", !needRights);
+  $("afNote").classList.toggle("hidden", !(works && s.antiFreeze));
+  $("proxyInfo").classList.toggle("hidden", !(info.mobile && works && set.mode !== "tun"));
+  renderTraffic(on && !problem);
+
+  $("serverName").textContent = sel ? sel.name : "Добавить сервер";
   $("serverPing").replaceChildren(...(sel ? [pingBadge(s.pings[sel.id])] : []));
+  $("modeName").textContent = (MODES[set.mode] || MODES.proxy)[0];
+  $("routingName").textContent = (info.presets.find((p) => p.id === set.routing) || info.presets[0]).name;
+}
 
-  const preset = info.presets.find((p) => p.id === set.routing) || info.presets[0];
-  $("routingName").textContent = preset.name;
-  const own = (set.userRules || []).length + (set.customRules || []).length;
-  $("routingNote").textContent = own ? "и ещё " + plural(own, "ваше правило", "ваших правила", "ваших правил") : "";
+function renderTraffic(show) {
+  $("traffic").classList.toggle("hidden", !show);
+  if (!show) return;
+  const s = state, now = Date.now();
+  if (!prevTraffic || prevTraffic.since !== s.since) prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
+  const dt = (now - prevTraffic.t) / 1000;
+  if (dt >= 0.9 || !$("upRate").textContent) {
+    const rate = (a, b) => "Сейчас " + (dt ? bytes(Math.max(0, (a - b) / dt)) : "0 Б") + "/с";
+    $("upRate").textContent = rate(s.up, prevTraffic.up);
+    $("downRate").textContent = rate(s.down, prevTraffic.down);
+    prevTraffic = { up: s.up, down: s.down, t: now, since: s.since };
+  }
+  $("upTotal").textContent = bytes(s.up);
+  $("downTotal").textContent = bytes(s.down);
 }
 
 // --- Android ---------------------------------------------------------------------------
@@ -346,16 +470,13 @@ async function loadAppLabels() {
 }
 
 function setupMobile() {
-  document.body.classList.add("mobile");
   for (const id of ["sysProxy", "socksPort", "httpPort", "autostart"]) {
     const item = $(id).closest(".item");
     if (item) item.classList.add("hidden");
   }
   $("stealthBox").classList.remove("hidden");
-  document.querySelector('.seg[data-mode="proxy"]').textContent = "Прокси";
-  document.querySelector('.seg[data-mode="tun"]').textContent = "VPN";
-  MODE_HINTS.proxy = "Без VPN: только приложения, где указан прокси";
-  MODE_HINTS.tun = "Все приложения, кроме исключённых в настройках";
+  MODES.proxy = ["Прокси", "Без VPN: только приложения, где указан прокси"];
+  MODES.tun = ["VPN", "Все приложения, кроме исключённых в настройках"];
   $("appsHint").textContent = "Приложение «Мимо VPN» не видит VPN и ходит в интернет напрямую. Добавьте сюда банки и госприложения, которых нет в списке выше.";
   $("pickerSearch").placeholder = "Название или имя пакета";
   if (bridge) {
@@ -376,6 +497,7 @@ $("importBtn").addEventListener("click", (e) => busy(e.target, async () => {
   const r = await api("import", { text });
   $("importText").value = "";
   toast(r.added === 1 ? "Сервер добавлен" : "Добавлено " + plural(r.added, "сервер", "сервера", "серверов"));
+  closeSheets();
   await refresh();
 }));
 
@@ -393,37 +515,74 @@ $("pingBtn").addEventListener("click", (e) => busy(e.target, async () => {
   await refresh();
 }));
 
-$("refreshSubsBtn").addEventListener("click", (e) => busy(e.target, async () => {
-  const r = await api("subscription/refresh", { id: "" });
-  toast("Подписки обновлены, в них " + plural(r.profiles, "сервер", "сервера", "серверов"));
-  await refresh();
-}));
+// openMenu lists what can be done with a server or a subscription.
+function openMenu(title, text, ...items) {
+  $("menuTitle").textContent = title;
+  $("menuText").textContent = text;
+  $("menuList").replaceChildren(...items);
+  openSheet("menu");
+}
+
+function serverMenu(p) {
+  openMenu(p.name, p.server + (p.exitKey && p.exitPublicKey ? ", через ретранслятор" : ""),
+    option("Скопировать ссылку", "В ней ваш ключ, не публикуйте её", {
+      onclick: async () => {
+        try {
+          const r = await api("profile/share", { id: p.id });
+          await copyText(r.link);
+          closeSheet();
+          toast("Ссылка скопирована");
+        } catch (err) { handleError(err); }
+      },
+    }),
+    p.subId ? null : option("Удалить сервер", "", {
+      class: "opt warn",
+      onclick: async () => {
+        if (!await ask(`Удалить «${p.name}»?`, "Чтобы вернуть сервер, понадобится его ссылка cypher://.")) return;
+        closeSheet();
+        await api("profile/delete", { id: p.id }).catch(handleError);
+        refresh();
+      },
+    }));
+}
+
+function subscriptionMenu(sub, name) {
+  openMenu(name, sub.error ? "Не обновилась. " + sentence(sub.error) : "Обновлена " + ago(sub.updated),
+    option("Обновить", "Серверы скачаются заново", {
+      onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          const r = await api("subscription/refresh", { id: sub.id });
+          toast("Подписка обновлена, в ней " + plural(r.profiles, "сервер", "сервера", "серверов"));
+        } finally { closeSheet(); await refresh(); }
+      }),
+    }),
+    option("Удалить подписку", "", {
+      class: "opt warn",
+      onclick: async () => {
+        if (!await ask(`Удалить подписку «${name}»?`, "Её серверы тоже исчезнут из списка.")) return;
+        closeSheet();
+        await api("subscription/delete", { id: sub.id }).catch(handleError);
+        refresh();
+      },
+    }));
+}
 
 function serverRow(p) {
-  const radio = el("input", { type: "radio", name: "server", checked: p.id === state.data.selected });
-  radio.dataset.key = "pick-" + p.id;
-  radio.addEventListener("change", async () => {
-    try { await api("select", { id: p.id }); } catch (e) { handleError(e); }
-    refresh();
-  });
-  return el("div", { class: "srv" },
-    el("label", {}, radio,
-      el("span", {},
-        el("span", { class: "name" }, p.name),
-        el("small", {}, p.server + (p.exitKey && p.exitPublicKey ? ", через ретранслятор" : ""))),
-      pingBadge(state.pings[p.id])),
-    iconButton("copy", "Скопировать ссылку", async () => {
-      try {
-        const r = await api("profile/share", { id: p.id });
-        await copyText(r.link);
-        toast("Ссылка скопирована. В ней ваш ключ, не публикуйте её");
-      } catch (err) { handleError(err); }
-    }, "copy-" + p.id),
-    p.subId ? null : iconButton("remove", "Удалить сервер", async () => {
-      if (!await ask(`Удалить «${p.name}»?`, "Чтобы вернуть сервер, понадобится его ссылка cypher://.")) return;
-      await api("profile/delete", { id: p.id }).catch(handleError);
+  const selected = p.id === state.data.selected;
+  const relay = p.exitKey && p.exitPublicKey;
+  const pick = el("button", {
+    class: "srv-pick", "aria-pressed": String(selected),
+    onclick: async () => {
+      closeSheets();
+      if (selected) return;
+      try { await api("select", { id: p.id }); } catch (e) { handleError(e); }
       refresh();
-    }, "del-" + p.id));
+    },
+  }, el("span", {}, el("span", { class: "opt-name" }, p.name), relay ? el("small", {}, "через ретранслятор") : null),
+    pingBadge(state.pings[p.id]));
+  pick.dataset.key = "pick-" + p.id;
+  return el("div", { class: "opt srv" + (selected ? " sel" : "") }, pick,
+    iconButton("more", `Что сделать с «${p.name}»`, () => serverMenu(p), "more-" + p.id));
 }
 
 // The list is rebuilt only when something in it changed: rebuilding it on
@@ -432,38 +591,24 @@ let serversShown = "";
 function renderServers() {
   const profiles = state.data.profiles || [];
   const subs = state.data.subscriptions || [];
-  const shown = JSON.stringify([profiles, subs.map((s) => [s, ago(s.updated)]), state.data.selected, state.pings]);
+  const shown = JSON.stringify([profiles, subs, state.data.selected, state.pings]);
   if (shown === serversShown) return;
   serversShown = shown;
 
-  const nodes = [];
-  const group = (list) => el("div", { class: "rows" }, ...list.map(serverRow));
-  const own = profiles.filter((p) => !p.subId);
-  if (own.length) {
-    nodes.push(el("div", { class: "group-head" }, el("div", {}, el("b", {}, "Мои серверы"))), group(own));
-  }
+  const nodes = profiles.filter((p) => !p.subId).map(serverRow);
   for (const sub of subs) {
     const name = sub.name || "Подписка";
     nodes.push(el("div", { class: "group-head" },
-      el("div", {}, el("b", {}, name),
-        sub.error ? el("small", { class: "err" }, "Не обновилась. " + sentence(sub.error)) : el("small", {}, "Обновлена " + ago(sub.updated))),
-      iconButton("refresh", "Обновить подписку", (e) => busy(e.currentTarget, async () => {
-        try { await api("subscription/refresh", { id: sub.id }); } finally { await refresh(); }
-      }), "sub-" + sub.id),
-      iconButton("remove", "Удалить подписку", async () => {
-        if (!await ask(`Удалить подписку «${name}»?`, "Её серверы тоже исчезнут из списка.")) return;
-        await api("subscription/delete", { id: sub.id }).catch(handleError);
-        refresh();
-      }, "subdel-" + sub.id)),
-      group(profiles.filter((p) => p.subId === sub.id)));
+      el("div", { class: sub.error ? "err" : "" }, name + (sub.error ? ", не обновилась" : "")),
+      iconButton("more", `Что сделать с подпиской «${name}»`, () => subscriptionMenu(sub, name), "sub-" + sub.id)),
+      ...profiles.filter((p) => p.subId === sub.id).map(serverRow));
   }
-  if (!nodes.length) nodes.push(el("p", { class: "empty" }, "Серверов пока нет. Ссылку печатает ваш сервер при установке, или её может прислать тот, кто им управляет."));
 
   const focused = document.activeElement?.dataset?.key;
   $("serverList").replaceChildren(...nodes);
   if (focused) $("serverList").querySelector(`[data-key="${focused}"]`)?.focus();
-  $("serverTools").classList.toggle("hidden", !profiles.length && !subs.length);
-  $("refreshSubsBtn").classList.toggle("hidden", !subs.length);
+  // The last server is gone: the sheet has nothing to show but "add".
+  if (!nodes.length && sheets[sheets.length - 1] === "servers") closeSheets();
 }
 
 // --- settings ----------------------------------------------------------------------------
@@ -600,13 +745,11 @@ function attachSuggest(input, kind) {
       items[i].scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter" || e.key === "Tab") {
       if (i >= 0) { e.preventDefault(); acceptSuggest(input, items[i].textContent); }
-    } else if (e.key === "Escape") {
-      closeSuggest();
     }
   });
 }
 
-document.querySelector("main").addEventListener("scroll", closeSuggest, true);
+document.addEventListener("scroll", closeSuggest, true);
 window.addEventListener("resize", closeSuggest);
 
 function select(options, value, onchange) {
@@ -624,11 +767,9 @@ function fillSettings() {
   if (!state) return;
   draft = structuredClone(state.data.settings);
   draft.userRules = draft.userRules || [];
-  renderPresets();
   renderApps();
   renderRules();
   $("customRules").value = (draft.customRules && draft.customRules.length) ? JSON.stringify(draft.customRules, null, 2) : "";
-  $("defaultAction").value = draft.defaultAction || "proxy";
   $("sysProxy").checked = draft.systemProxy;
   $("fingerprint").value = draft.fingerprint === "firefox" ? "" : (draft.fingerprint || "");
   $("antiFreeze").value = draft.antiFreeze || "";
@@ -647,19 +788,6 @@ function fillSettings() {
   }
   $("about").textContent = `nevio ${info.version}. Данные лежат в ${info.dataDir}`;
   setDirty(false);
-}
-
-function renderPresets() {
-  $("presetList").replaceChildren(...info.presets.map((p) => {
-    const radio = el("input", { type: "radio", name: "preset", checked: p.id === draft.routing });
-    radio.addEventListener("change", () => {
-      draft.routing = p.id;
-      setDirty(true);
-      $("defaultBox").classList.toggle("hidden", p.id !== "custom");
-    });
-    return el("label", { class: "item preset" }, radio, el("span", {}, p.name, el("small", {}, p.description)));
-  }));
-  $("defaultBox").classList.toggle("hidden", draft.routing !== "custom");
 }
 
 const APP_ACTIONS_MOBILE = [["direct", "Мимо VPN"], ["proxy", "Через VPN"]];
@@ -736,7 +864,6 @@ $("pickerSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") ad
 $("pickerManual").addEventListener("click", () => addApp($("pickerSearch").value));
 $("pickerClose").addEventListener("click", () => $("picker").classList.add("hidden"));
 $("picker").addEventListener("click", (e) => { if (e.target.id === "picker") $("picker").classList.add("hidden"); });
-$("picker").addEventListener("keydown", (e) => { if (e.key === "Escape") $("picker").classList.add("hidden"); });
 
 function renderGeo() {
   const sel = $("geoSource");
@@ -760,13 +887,12 @@ document.querySelectorAll("#view-settings input, #view-settings select, #view-se
 });
 $("revertBtn").addEventListener("click", fillSettings);
 
-$("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
+async function saveSettings() {
   const s = draft;
   const json = $("customRules").value.trim();
   try { s.customRules = json ? JSON.parse(json) : []; }
-  catch (err) { throw new Error("В расширенных правилах ошибка в JSON: " + err.message); }
+  catch (err) { throw new Error("В правилах в формате Xray ошибка в JSON: " + err.message); }
   s.userRules = s.userRules.filter((r) => r.value.trim() !== "");
-  s.defaultAction = $("defaultAction").value;
   s.systemProxy = $("sysProxy").checked;
   s.fingerprint = $("fingerprint").value;
   s.antiFreeze = $("antiFreeze").value;
@@ -783,7 +909,10 @@ $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
   s.autostart = $("autostart").checked;
   s.autoConnect = $("autoConnect").checked;
   s.logLevel = $("logLevel").value;
-  s.mode = state.data.settings.mode;
+  // Picked on the home screen; what is not sent stays as it is.
+  delete s.mode;
+  delete s.routing;
+  delete s.defaultAction;
   if (info.mobile) {
     s.hideRuApps = $("hideRuApps").checked;
     s.appScope = $("appScope").value;
@@ -795,7 +924,8 @@ $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
   toast(r.reconnected ? "Сохранено, nevio переподключился" : "Сохранено");
   await refresh();
   fillSettings();
-}));
+}
+$("saveBtn").addEventListener("click", (e) => busy(e.target, saveSettings));
 
 $("geoBtn").addEventListener("click", (e) => busy(e.target, async () => {
   toast("Скачиваю базы, это около 100 МБ");
@@ -840,6 +970,7 @@ function refresh() {
   const p = (async () => {
     try {
       state = await api("state");
+      Object.assign(state.data.settings, wished);
       offline = false;
     } catch (e) {
       offline = e.code === "offline";
@@ -856,6 +987,8 @@ async function main() {
   info = await api("info");
   if (info.mobile) setupMobile();
   await refresh();
+  // The window may open while connected: no sunrise in that case.
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove("loading")));
   setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 1000);
   setInterval(() => { if (!document.hidden) pollLogs(); }, 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

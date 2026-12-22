@@ -8,14 +8,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import net.nevio.core.mobile.Mobile
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -31,16 +37,23 @@ class MainActivity : Activity() {
     private val pool = Executors.newCachedThreadPool()
     private var pendingConnect: Pair<Int, String>? = null
 
+    /** Heights of the status and navigation bars in CSS pixels, "top,bottom". */
+    @Volatile
+    private var bars = "0,0"
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         web = WebView(this)
-        setContentView(web)
+        val root = FrameLayout(this)
+        root.addView(web)
+        setContentView(root)
+        drawUnderBars(root)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
-        web.setBackgroundColor(0xFF202020.toInt())
+        web.setBackgroundColor(getColor(R.color.bg))
         web.addJavascriptInterface(Bridge(), "NevioAndroid")
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse {
@@ -67,6 +80,56 @@ class MainActivity : Activity() {
         web.loadUrl("https://$HOST/index.html")
     }
 
+    /**
+     * The page is drawn under the transparent system bars, so the sky reaches
+     * the top edge of the screen. The page keeps its own content clear of the
+     * bars; the keyboard shrinks the view.
+     */
+    private fun drawUnderBars(root: View) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.setDecorFitsSystemWindows(false)
+        lightBars(false)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
+                keepClear(root, Rect(sys.left, sys.top, sys.right, sys.bottom), keyboard)
+            } else {
+                oldInsets(root, insets)
+            }
+            insets
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun oldInsets(root: View, insets: WindowInsets) {
+        val bottom = insets.stableInsetBottom
+        // With the keyboard open, the window inset includes it.
+        val keyboard = insets.systemWindowInsetBottom.takeIf { it > bottom } ?: 0
+        val sys = Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, bottom)
+        keepClear(root, sys, keyboard)
+    }
+
+    private fun keepClear(root: View, sys: Rect, keyboard: Int) {
+        root.setPadding(sys.left, 0, sys.right, keyboard)
+        val density = resources.displayMetrics.density
+        bars = "${sys.top / density},${if (keyboard > 0) 0f else sys.bottom / density}"
+        web.evaluateJavascript("window.nevioInsets && nevioInsets(${JSONObject.quote(bars)})", null)
+    }
+
+    /** Dark icons in the system bars over a light page, and the other way round. */
+    private fun lightBars(light: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+            return
+        }
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            (if (light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+    }
+
     private fun empty(code: Int) =
         WebResourceResponse("text/plain", "utf-8", code, "x", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
@@ -76,6 +139,7 @@ class MainActivity : Activity() {
         "css" -> "text/css"
         "png" -> "image/png"
         "svg" -> "image/svg+xml"
+        "woff2" -> "font/woff2"
         else -> "application/octet-stream"
     }
 
@@ -112,7 +176,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        moveTaskToBack(true) // keep running, like closing the window on Windows
+        // An open sheet or the settings close first.
+        web.evaluateJavascript("window.nevioBack ? nevioBack() : false") { handled ->
+            if (handled != "true") moveTaskToBack(true) // keep running, like closing the window on Windows
+        }
     }
 
     inner class Bridge {
@@ -141,6 +208,12 @@ class MainActivity : Activity() {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
         }
+
+        @JavascriptInterface
+        fun insets(): String = bars
+
+        @JavascriptInterface
+        fun lightBars(light: Boolean) = runOnUiThread { this@MainActivity.lightBars(light) }
 
         /** Which launcher entry is enabled: "default", "notes" or "calc". */
         @JavascriptInterface

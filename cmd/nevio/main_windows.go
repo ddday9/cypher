@@ -4,7 +4,9 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -85,6 +87,9 @@ func (win *window) open() {
 		}
 		win.w = w
 		win.mu.Unlock()
+		hwnd := windows.HWND(uintptr(w.Window()))
+		paintTitleBar(hwnd, "#20364a", true) // the night sky, until the page tells otherwise
+		w.Bind("nevioBars", func(color string, dark bool) { paintTitleBar(hwnd, color, dark) })
 		w.Navigate(win.srv.URL())
 		w.Run()
 		win.mu.Lock()
@@ -101,6 +106,22 @@ func (win *window) close() {
 	if w != nil {
 		w.Dispatch(w.Terminate)
 	}
+}
+
+// paintTitleBar gives the title bar the colour of the top of the page. The
+// colour needs Windows 11, the dark variant Windows 10 20H1; older systems
+// refuse the attribute and keep their own title bar.
+func paintTitleBar(hwnd windows.HWND, color string, dark bool) {
+	var r, g, b, on uint32
+	if _, err := fmt.Sscanf(color, "#%02x%02x%02x", &r, &g, &b); err != nil {
+		return
+	}
+	if dark {
+		on = 1
+	}
+	bgr := b<<16 | g<<8 | r // COLORREF
+	windows.DwmSetWindowAttribute(hwnd, windows.DWMWA_USE_IMMERSIVE_DARK_MODE, unsafe.Pointer(&on), 4)
+	windows.DwmSetWindowAttribute(hwnd, windows.DWMWA_CAPTION_COLOR, unsafe.Pointer(&bgr), 4)
 }
 
 // setDPIAware keeps the window sharp on scaled displays even when the
@@ -120,6 +141,8 @@ func setDPIAware() {
 func runUI(app *gui.App, srv *gui.Server, minimized, browser bool) {
 	runtime.LockOSThread()
 	setDPIAware()
+	// WebView2 is white until the page is drawn; this is the page's sky.
+	os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF20364A")
 	win := &window{srv: srv, data: gui.DataDir() + `\webview2`}
 	show := win.open
 	if browser {
