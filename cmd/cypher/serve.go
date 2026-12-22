@@ -269,8 +269,12 @@ options (after the command): -c FILE (default $CYPHER_CONFIG or /etc/cypher/serv
 		name = fs.Arg(0)
 	}
 	cfg, err := config.Load(*path)
-	if err != nil || cfg.Server == nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
+		return 1
+	}
+	if cfg.Server == nil {
+		fmt.Fprintln(os.Stderr, "config:", *path, "has no \"server\" section")
 		return 1
 	}
 	find := func() int {

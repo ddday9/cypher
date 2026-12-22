@@ -57,35 +57,53 @@ func (in *Inbound) handleHTTP(ctx context.Context, conn net.Conn) {
 		if _, _, err := net.SplitHostPort(hostport); err != nil {
 			hostport = net.JoinHostPort(strings.Trim(hostport, "[]"), "80")
 		}
-		if upstream == nil || upstreamHost != hostport {
-			if upstream != nil {
-				upstream.Close()
-			}
-			dest, err := netx.ParseDestination("tcp", hostport)
-			if err != nil {
-				httpError(conn, http.StatusBadRequest)
-				return
-			}
-			upstream, err = in.dial(ctx, dest)
-			if err != nil {
-				httpError(conn, dialHTTPStatus(err))
-				return
-			}
-			upstreamReader = bufio.NewReader(upstream)
-			upstreamHost = hostport
+		dest, err := netx.ParseDestination("tcp", hostport)
+		if err != nil {
+			httpError(conn, http.StatusBadRequest)
+			return
 		}
-
 		for _, h := range hopHeaders {
 			req.Header.Del(h)
 		}
 		req.RequestURI = ""
-		if err := req.Write(upstream); err != nil {
-			return
+		if strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
+			// Answered here: the site's own "100 Continue" would be taken
+			// for its final response.
+			req.Header.Del("Expect")
+			if _, err := io.WriteString(conn, "HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
+				return
+			}
 		}
-		resp, err := http.ReadResponse(upstreamReader, req)
-		if err != nil {
-			httpError(conn, http.StatusBadGateway)
-			return
+
+		// The site may have closed the kept-alive connection since the last
+		// request. A request that is safe to repeat is then sent again on a
+		// new connection; any other never goes over an old one.
+		reuse := upstream != nil && upstreamHost == hostport && repeatable(req)
+		var resp *http.Response
+		for {
+			if !reuse {
+				if upstream != nil {
+					upstream.Close()
+				}
+				upstream, err = in.dial(ctx, dest)
+				if err != nil {
+					upstream = nil
+					httpError(conn, dialHTTPStatus(err))
+					return
+				}
+				upstreamReader, upstreamHost = bufio.NewReader(upstream), hostport
+			}
+			if err = req.Write(upstream); err == nil {
+				resp, err = readFinalResponse(upstreamReader, req)
+			}
+			if err == nil {
+				break
+			}
+			if !reuse {
+				httpError(conn, http.StatusBadGateway)
+				return
+			}
+			reuse = false
 		}
 		keepAlive := !resp.Close && !req.Close
 		for _, h := range hopHeaders {
@@ -97,6 +115,24 @@ func (in *Inbound) handleHTTP(ctx context.Context, conn net.Conn) {
 		resp.Body.Close()
 		if err != nil || !keepAlive {
 			return
+		}
+	}
+}
+
+func repeatable(req *http.Request) bool {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return req.Body == http.NoBody
+	}
+	return false
+}
+
+// readFinalResponse skips informational responses (100, 103).
+func readFinalResponse(br *bufio.Reader, req *http.Request) (*http.Response, error) {
+	for {
+		resp, err := http.ReadResponse(br, req)
+		if err != nil || resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, err
 		}
 	}
 }

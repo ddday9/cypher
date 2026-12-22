@@ -37,6 +37,16 @@ func TestDownloadAndRun(t *testing.T) {
 	if err := Download(context.Background(), srv.URL+"/missing", filepath.Join(dir, "x")); err == nil {
 		t.Fatal("404 accepted")
 	}
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("\n<!DOCTYPE html><title>Доступ ограничен</title>"))
+	}))
+	defer page.Close()
+	if err := Download(context.Background(), page.URL, srcs[0].Path); err == nil {
+		t.Fatal("a web page accepted as a geo file")
+	}
+	if b, _ := os.ReadFile(srcs[0].Path); string(b) != "data-/site" {
+		t.Fatalf("a web page replaced the file: %q", b)
+	}
 	// Age the files: Run must refresh them right away.
 	old := time.Now().Add(-48 * time.Hour)
 	for _, s := range srcs {

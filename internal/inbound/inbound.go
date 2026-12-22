@@ -3,7 +3,6 @@ package inbound
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -73,25 +72,7 @@ func (in *Inbound) Serve(ctx context.Context) error {
 		return err
 	}
 	slog.Info("inbound listening", "tag", in.tag, "type", in.typ, "addr", ln.Addr().String())
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-			return err
-		}
-		go in.handler(ctx, c)
-	}
+	return netx.Serve(ctx, ln, func(c net.Conn) { in.handler(ctx, c) })
 }
 
 func (in *Inbound) dial(ctx context.Context, dest netx.Destination) (net.Conn, error) {

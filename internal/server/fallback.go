@@ -52,15 +52,18 @@ func newFallback(cfg config.FallbackConfig) (*fallback, error) {
 		handler: h,
 		ln:      newChanListener(),
 	}
-	f.h1 = &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: 30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          nil,
-	}
+	f.h1 = f.newServer()
 	f.h2 = &http2.Server{IdleTimeout: 120 * time.Second}
 	go f.h1.Serve(f.ln)
 	return f, nil
+}
+
+func (f *fallback) newServer() *http.Server {
+	return &http.Server{
+		Handler:           f.handler,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 // serve hands a TLS connection, plus bytes already read from it, to the
@@ -70,7 +73,9 @@ func (f *fallback) serve(conn *tls.Conn, prefix []byte) {
 	conn.SetDeadline(time.Time{})
 	c := &netx.PrefixConn{Conn: conn, Prefix: prefix}
 	if conn.ConnectionState().NegotiatedProtocol == "h2" {
-		f.h2.ServeConn(c, &http2.ServeConnOpts{Handler: f.handler, BaseConfig: f.h1})
+		// Its own base config for every connection: http2 fills in the TLS
+		// settings of the one it gets, so sharing f.h1 is a data race.
+		f.h2.ServeConn(c, &http2.ServeConnOpts{Handler: f.handler, BaseConfig: f.newServer()})
 		conn.Close()
 		return
 	}

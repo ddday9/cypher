@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,6 +146,64 @@ func New(cfg *config.ServerConfig, resolve func(string) string) (*Server, error)
 	return s, nil
 }
 
+// Check validates a server config without listening, asking for a
+// certificate or creating files.
+func Check(cfg *config.ServerConfig, rc config.RoutingConfig, resolve func(string) string) error {
+	if len(cfg.Users) == 0 {
+		return errors.New("server: no users configured")
+	}
+	if _, err := parseUsers(cfg.Users); err != nil {
+		return err
+	}
+	switch {
+	case cfg.ACME != nil:
+		if strings.TrimSpace(cfg.ACME.Domain) == "" {
+			return errors.New("server.acme.domain is required")
+		}
+	case cfg.CertFile != "" && cfg.KeyFile != "":
+		if _, err := newCertReloader(resolve(cfg.CertFile), resolve(cfg.KeyFile)); err != nil {
+			return err
+		}
+	default:
+		return errors.New("server: set acme.domain, or certFile and keyFile")
+	}
+	if cfg.Listen != "" {
+		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
+			return fmt.Errorf("server.listen: %w", err)
+		}
+	}
+	if cfg.Fallback.Proxy != "" {
+		if u, err := url.Parse(cfg.Fallback.Proxy); err != nil || u.Host == "" {
+			return fmt.Errorf("server.fallback.proxy: not a URL: %q", cfg.Fallback.Proxy)
+		}
+	}
+	if cfg.Upstream != nil {
+		oc, err := UpstreamOutbound(cfg.Upstream)
+		if err != nil {
+			return err
+		}
+		oc.ExitKey, oc.ExitPublicKey = "", ""
+		o, err := client.New(oc, resolve)
+		if err != nil {
+			return fmt.Errorf("server.upstream: %w", err)
+		}
+		o.Close()
+	}
+	tags := []string{rc.Default}
+	for _, r := range rc.Rules {
+		tags = append(tags, r.Outbound)
+	}
+	for i, tag := range tags {
+		if i == 0 && tag == "" {
+			continue // the default is optional
+		}
+		if err := checkRoute(tag, cfg.Upstream != nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Upstream dials the internet for the "direct" route (replaceable in tests).
 // The "exit" route of a relay goes through Server.exit instead.
 type Upstream interface {
@@ -249,26 +309,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 // Serve accepts connections from ln until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-		s.fallback.close()
-	}()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-			return err
-		}
-		go s.handleConn(c)
-	}
+	defer s.fallback.close()
+	return netx.Serve(ctx, ln, s.handleConn)
 }
 
 func (s *Server) handleConn(raw net.Conn) {

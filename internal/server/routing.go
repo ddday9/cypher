@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -33,17 +34,24 @@ func (s *Server) SetRouting(rc config.RoutingConfig, resolve func(string) string
 		return err
 	}
 	for _, tag := range append([]string{r.DefaultTag()}, r.OutboundTags()...) {
-		switch {
-		case tag == routeDirect || tag == routeBlock:
-		case tag == routeExit && s.exit != nil:
-		case tag == routeExit:
-			return fmt.Errorf("server routing: outbound \"exit\" needs server.upstream (relay mode)")
-		default:
-			return fmt.Errorf("server routing: outbound must be \"direct\", \"block\" or \"exit\", got %q", tag)
+		if err := checkRoute(tag, s.exit != nil); err != nil {
+			return err
 		}
 	}
 	s.router.Store(r)
 	slog.Info("server routing rules applied", "rules", len(rc.Rules), "default", r.DefaultTag())
+	return nil
+}
+
+func checkRoute(tag string, relay bool) error {
+	switch {
+	case tag == routeDirect || tag == routeBlock:
+	case tag == routeExit && relay:
+	case tag == routeExit:
+		return errors.New("server routing: outbound \"exit\" needs server.upstream (relay mode)")
+	default:
+		return fmt.Errorf("server routing: outbound must be \"direct\", \"block\" or \"exit\", got %q", tag)
+	}
 	return nil
 }
 

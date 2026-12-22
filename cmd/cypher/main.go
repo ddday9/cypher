@@ -15,6 +15,7 @@ import (
 	"github.com/ddday9/cypher/internal/config"
 	"github.com/ddday9/cypher/internal/links"
 	"github.com/ddday9/cypher/internal/protocol"
+	"github.com/ddday9/cypher/internal/server"
 )
 
 var version = "dev"
@@ -77,11 +78,14 @@ func run(cmd string, args []string) int {
 	setupLogging(cfg.Log.Level)
 
 	if cmd == "check" {
-		if cfg.Server == nil {
-			if _, err := app.NewClient(cfg); err != nil {
-				fmt.Fprintln(os.Stderr, "config:", err)
-				return 1
-			}
+		if cfg.Server != nil {
+			err = server.Check(cfg.Server, cfg.Routing, cfg.Resolve)
+		} else {
+			_, err = app.NewClient(cfg)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "config:", err)
+			return 1
 		}
 		fmt.Println("config OK")
 		return 0

@@ -4,6 +4,8 @@
 package geo
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,7 +26,13 @@ type Source struct {
 
 // Known source sets offered in the UI.
 type Preset struct {
-	ID, Name, Geosite, Geoip, Note string
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Geosite string `json:"geosite"`
+	Geoip   string `json:"geoip"`
+	Note    string `json:"note"`
+	// NoRuBlocked: the ru-blocked lists are missing.
+	NoRuBlocked bool `json:"-"`
 }
 
 // The default sources (runetfreedom: v2fly categories plus Russian lists
@@ -36,18 +44,18 @@ const (
 )
 
 var Presets = []Preset{
-	{ID: "runetfreedom", Name: "runetfreedom (Россия)",
+	{ID: "runetfreedom", Name: "runetfreedom",
 		Geosite: "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat",
 		Geoip:   "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat",
-		Note:    "ru-blocked, category-ru, реклама; нужен для пресетов маршрутизации"},
+		Note:    "Со списками заблокированного в России"},
 	{ID: "loyalsoldier", Name: "Loyalsoldier",
 		Geosite: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
 		Geoip:   "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
-		Note:    "популярный набор Xray; категорий ru-blocked в нём нет"},
-	{ID: "v2fly", Name: "v2fly (официальный)",
+		Note:    "Популярный набор для Xray, без списка ru-blocked", NoRuBlocked: true},
+	{ID: "v2fly", Name: "v2fly",
 		Geosite: "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat",
 		Geoip:   "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat",
-		Note:    "исходные списки v2fly"},
+		Note:    "Исходные списки v2fly, без ru-blocked", NoRuBlocked: true},
 }
 
 // ParseInterval accepts "24h", "12h", "off"/"0" (disabled). Empty means 24h.
@@ -93,7 +101,14 @@ func Download(ctx context.Context, url, path string) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	n, err := io.Copy(tmp, resp.Body)
+	body := bufio.NewReader(resp.Body)
+	if head, _ := body.Peek(512); looksLikeHTML(head) {
+		// A provider's block page or a login page answers 200 as well. It
+		// must not replace a good file.
+		tmp.Close()
+		return fmt.Errorf("%s: got a web page instead of the file", url)
+	}
+	n, err := io.Copy(tmp, body)
 	if err != nil {
 		tmp.Close()
 		return err
@@ -106,6 +121,10 @@ func Download(ctx context.Context, url, path string) error {
 	}
 	os.Chmod(tmp.Name(), 0o644)
 	return os.Rename(tmp.Name(), path)
+}
+
+func looksLikeHTML(head []byte) bool {
+	return bytes.HasPrefix(bytes.TrimLeft(head, "\xef\xbb\xbf \t\r\n"), []byte("<"))
 }
 
 // EnsureAll downloads sources whose file is missing.
