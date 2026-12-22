@@ -373,7 +373,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.SocksPort < 1 || in.SocksPort > 65535 || in.HTTPPort < 1 || in.HTTPPort > 65535 || in.SocksPort == in.HTTPPort {
-		writeErr(w, errors.New("порты должны быть разными числами от 1 до 65535"))
+		writeErr(w, errors.New("порты SOCKS5 и HTTP должны быть разными, от 1 до 65535"))
 		return
 	}
 	rules, _, err := routingRules(in)
@@ -394,7 +394,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if IsMobile() && (in.ProxyPort < 1024 || in.ProxyPort > 65535) {
-		writeErr(w, errors.New("порт прокси — число от 1024 до 65535"))
+		writeErr(w, errors.New("порт прокси должен быть от 1024 до 65535"))
 		return
 	}
 	switch in.Fingerprint {

@@ -153,7 +153,7 @@ func (a *App) selected(st State) (Profile, error) {
 	if len(st.Profiles) > 0 {
 		return st.Profiles[0], nil
 	}
-	return Profile{}, errors.New("добавьте сервер: вставьте ссылку cypher:// или подписку")
+	return Profile{}, errors.New("сначала добавьте сервер: вставьте ссылку cypher:// или адрес подписки на вкладке «Серверы»")
 }
 
 // BuildConfig turns a profile and settings into a client configuration.
@@ -238,7 +238,7 @@ func (a *App) Connect(ctx context.Context) error {
 		err := a.UpdateGeo(ctx)
 		a.setBusy("")
 		if err != nil {
-			return fmt.Errorf("%w (без баз geosite/geoip правила маршрутизации не работают; можно выбрать «Всё через VPN»)", err)
+			return fmt.Errorf("не получилось загрузить базы geosite и geoip, а без них правила маршрутизации не работают. Попробуйте ещё раз или выберите в настройках «Всё через VPN» (%w)", err)
 		}
 	}
 	a.restoreSystemProxy()
@@ -286,9 +286,9 @@ func humanError(err error) error {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "address already in use"), strings.Contains(msg, "Only one usage of each socket address"):
-		return fmt.Errorf("порт уже занят другой программой — смените порты в настройках (%w)", err)
+		return fmt.Errorf("порт занят другой программой. Поменяйте порт в настройках и подключитесь снова (%w)", err)
 	case strings.Contains(msg, "wintun"):
-		return fmt.Errorf("не удалось создать адаптер TUN (%w)", err)
+		return fmt.Errorf("не получилось создать сетевой адаптер для режима «Весь трафик» (%w)", err)
 	}
 	return err
 }
@@ -340,9 +340,9 @@ func (a *App) Import(ctx context.Context, text string) (int, error) {
 	ls, errs := links.ParseList(text)
 	if len(ls) == 0 {
 		if len(errs) > 0 {
-			return 0, fmt.Errorf("ссылка не распознана: %v", errs[0])
+			return 0, fmt.Errorf("не получилось прочитать ссылку: %v", humanLinkError(errs[0]))
 		}
-		return 0, errors.New("не найдено ни одной ссылки cypher://")
+		return 0, errors.New("в тексте нет ни одной ссылки cypher://")
 	}
 	err := a.store.Update(func(s *State) error {
 		for _, l := range ls {
@@ -438,7 +438,7 @@ func (a *App) fetchSubscription(ctx context.Context, url string) ([]links.Link, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("сервер подписки ответил кодом %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
@@ -446,7 +446,7 @@ func (a *App) fetchSubscription(ctx context.Context, url string) ([]links.Link, 
 	}
 	ls, _ := links.ParseList(string(body))
 	if len(ls) == 0 {
-		return nil, errors.New("в подписке нет ссылок cypher://")
+		return nil, errors.New("в подписке не нашлось ни одной ссылки cypher://")
 	}
 	return ls, nil
 }
@@ -587,6 +587,21 @@ func (a *App) compileRules(rules []config.RuleConfig) error {
 	}
 	_, err := router.New(config.RoutingConfig{Rules: plain}, "proxy", router.NewGeoLoader("", ""))
 	return humanRuleError(err)
+}
+
+// humanLinkError explains the link parser's errors in Russian; anything
+// unexpected is shown as is.
+func humanLinkError(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "not a "):
+		return "это не ссылка cypher://"
+	case msg == "link has no key":
+		return "в ссылке нет ключа"
+	case strings.HasPrefix(msg, "exit key"):
+		return "ключ выхода повреждён"
+	}
+	return "ссылка неполная или повреждена (" + msg + ")"
 }
 
 func humanRuleError(err error) error {

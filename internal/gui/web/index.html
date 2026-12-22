@@ -26,7 +26,7 @@
         </button>
         <div id="statusText" class="status-text">Не подключено</div>
         <div id="timer" class="timer">&nbsp;</div>
-        <div id="afBadge" class="af-badge hidden" title="Оператор замораживал соединения — трафик идёт короткими соединениями. Скорость ниже обычной.">защита от заморозки</div>
+        <div id="afBadge" class="af-badge hidden" title="Оператор связи «замораживал» соединения, поэтому трафик идёт короткими соединениями. Скорость будет ниже обычной.">Включена защита от заморозки</div>
       </div>
 
       <div class="speeds">
@@ -42,7 +42,7 @@
       <div id="proxyCard" class="card proxy-card hidden">
         <div class="label">Прокси для приложений (без VPN)</div>
         <div class="mono" id="proxyAddr"></div>
-        <small class="hint-inline">SOCKS5 с паролем. Укажите его в приложении, например в Telegram: Настройки → Данные и память → Прокси.</small>
+        <small class="hint-inline">SOCKS5-прокси с паролем для любого приложения, которое умеет работать через прокси. В Telegram нажмите кнопку ниже или откройте Настройки → Данные и память → Прокси.</small>
         <div class="row"><a id="proxyTg" class="btn primary small" href="#">Открыть в Telegram</a><button id="proxyCopy" class="btn ghost small">Скопировать</button></div>
       </div>
 
@@ -71,7 +71,7 @@
       <div class="card import">
         <textarea id="importText" rows="2" placeholder="Вставьте ссылку cypher:// или адрес подписки https://…"></textarea>
         <div class="row">
-          <button id="pasteBtn" class="btn ghost">Из буфера</button>
+          <button id="pasteBtn" class="btn ghost">Вставить</button>
           <button id="importBtn" class="btn primary">Добавить</button>
         </div>
       </div>
@@ -100,9 +100,9 @@
           <div id="ruAppsList" class="item-details hidden mono small"></div>
           <label class="item"><span>Через VPN идут<small>«Только выбранные» — в VPN попадают только приложения с действием «Через VPN»; остальные его не видят</small></span>
             <select id="appScope"><option value="">все приложения, кроме «Мимо VPN»</option><option value="selected">только выбранные приложения</option></select></label>
-          <label class="item"><span>Значок и название<small>Как nevio выглядит на рабочем столе. Меняется сразу; лаунчер может обновить значок через несколько секунд</small></span>
+          <label class="item"><span>Значок и название<small>Так nevio будет выглядеть на рабочем столе. Значок меняется сразу, но лаунчер иногда обновляет его через несколько секунд</small></span>
             <select id="disguise"><option value="default">nevio</option><option value="notes">Заметки</option><option value="calc">Калькулятор</option></select></label>
-          <label class="item"><span>Порт прокси<small>Для режима «Прокси (без VPN)»; логин и пароль создаются сами</small></span><input type="number" id="proxyPort" min="1024" max="65535"></label>
+          <label class="item"><span>Порт прокси<small>Для режима «Прокси (без VPN)». Логин и пароль nevio придумает сам</small></span><input type="number" id="proxyPort" min="1024" max="65535"></label>
         </div>
         <small class="hint">Что видно другим приложениям и как спрятаться лучше — в документации, раздел «Android: скрытность».</small>
       </div>
@@ -129,7 +129,7 @@
       <h3>Подключение</h3>
       <div class="card list">
         <label class="item"><span>Системный прокси Windows<small>Включать автоматически в режиме «Прокси»</small></span><input type="checkbox" id="sysProxy" class="switch"></label>
-        <label class="item"><span>Отпечаток TLS<small>Каким браузером клиент выглядит для DPI. «Случайный» выбирается один раз для сервера и дальше не меняется</small></span>
+        <label class="item"><span>Отпечаток TLS<small>Под какой браузер маскируется подключение. «Случайный» выбирается один раз для каждого сервера и потом не меняется</small></span>
           <select id="fingerprint">
             <option value="">Firefox (по умолчанию)</option>
             <option value="chrome">Chrome</option>
@@ -140,18 +140,18 @@
             <option value="random">Случайный</option>
             <option value="link">Как в ссылке сервера</option>
           </select></label>
-        <label class="item"><span>Соединения<small>«Одно» — строго одно TLS-соединение к серверу, без ротации внахлёст и без защиты от заморозки</small></span>
+        <label class="item"><span>Соединения<small>«Одно соединение» держит ровно одно подключение к серверу: без замены соединений внахлёст и без защиты от заморозки</small></span>
           <select id="connMode">
             <option value="">Пул с ротацией</option>
             <option value="single">Одно соединение</option>
           </select></label>
-        <label class="item"><span>Защита от заморозки<small>Короткие соединения, если оператор «замораживает» трафик</small></span>
+        <label class="item"><span>Защита от заморозки<small>Если оператор «замораживает» трафик, nevio переходит на короткие соединения</small></span>
           <select id="antiFreeze">
             <option value="">Авто</option>
             <option value="on">Всегда</option>
             <option value="off">Выключена</option>
           </select></label>
-        <label class="item"><span>Скорость защиты<small>Больше соединений — быстрее, но некоторые провайдеры блокируют за частые подключения</small></span>
+        <label class="item"><span>Скорость защиты<small>Чем больше соединений, тем быстрее, но некоторые провайдеры блокируют за частые подключения</small></span>
           <select id="antiFreezeRate">
             <option value="0">Осторожно</option>
             <option value="20">Быстрее</option>
@@ -184,14 +184,14 @@
         <label class="item"><span>Подробность логов</span>
           <select id="logLevel"><option value="error">Ошибки</option><option value="warn">Предупреждения</option><option value="info">Обычная</option><option value="debug">Отладка</option></select></label>
       </div>
-      <div class="save-bar"><button id="saveBtn" class="btn primary">Сохранить</button></div>
+      <div class="save-bar"><span id="dirtyNote" class="dirty-note hidden">Есть несохранённые изменения</span><button id="saveBtn" class="btn primary">Сохранить</button></div>
       <p id="about" class="about"></p>
     </section>
 
     <!-- Logs -->
     <section id="view-logs" class="view">
       <div class="row between"><h2>Логи</h2><button id="copyLogs" class="btn ghost small">Копировать</button></div>
-      <pre id="logBox" class="logs mono"></pre>
+      <pre id="logBox" class="logs mono" data-empty="Пока здесь пусто. Записи появятся, когда nevio начнёт подключаться."></pre>
     </section>
   </main>
 
@@ -203,6 +203,13 @@
   </nav>
   <div id="toast" class="toast hidden"></div>
   <div id="suggest" class="suggest hidden" role="listbox"></div>
+  <div id="dialog" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="dialogTitle" aria-describedby="dialogText">
+    <div class="modal-box dialog-box">
+      <b id="dialogTitle" class="dialog-title"></b>
+      <p id="dialogText" class="dialog-text"></p>
+      <div class="row end"><button id="dialogCancel" class="btn ghost">Отмена</button><button id="dialogOk" class="btn danger">Удалить</button></div>
+    </div>
+  </div>
   <div id="picker" class="modal hidden" role="dialog" aria-modal="true" aria-label="Выбор приложения">
     <div class="modal-box">
       <div class="row between"><b>Добавить приложение</b><button id="pickerClose" class="icon-btn" aria-label="Закрыть">✕</button></div>

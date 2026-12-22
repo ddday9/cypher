@@ -5,6 +5,11 @@ const $ = (id) => document.getElementById(id);
 let info = null;
 let state = null;
 let settingsDirty = false;
+function setDirty(v) {
+  settingsDirty = v;
+  const n = document.getElementById("dirtyNote");
+  if (n) n.classList.toggle("hidden", !v);
+}
 let prevTraffic = null;
 let logNext = 0;
 
@@ -41,7 +46,7 @@ async function api(path, body) {
   if (bridge) {
     const env = JSON.parse(await bridgeCall(body === undefined ? "GET" : "POST", "/api/" + path, body === undefined ? "" : JSON.stringify(body)));
     if (env.status >= 400) {
-      const e = new Error((env.body && env.body.error) || "ошибка " + env.status);
+      const e = new Error((env.body && env.body.error) || "Что-то пошло не так (код " + env.status + ")");
       e.code = env.body && env.body.code;
       throw e;
     }
@@ -55,7 +60,7 @@ async function api(path, body) {
   const r = await fetch("/api/" + path, opts);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const e = new Error(data.error || r.statusText);
+    const e = new Error(data.error || "Что-то пошло не так (код " + r.status + ")");
     e.code = data.code;
     throw e;
   }
@@ -89,6 +94,13 @@ function duration(ms) {
   return `${h}:${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
+// plural(5, "сервер", "сервера", "серверов") → "5 серверов".
+function plural(n, one, few, many) {
+  const n10 = n % 10, n100 = n % 100;
+  const word = n10 === 1 && n100 !== 11 ? one : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? few : many;
+  return n + " " + word;
+}
+
 function ago(iso) {
   const t = Date.parse(iso);
   if (!t || t < 0) return "никогда";
@@ -96,14 +108,22 @@ function ago(iso) {
   if (m < 1) return "только что";
   if (m < 60) return m + " мин назад";
   const h = Math.round(m / 60);
-  if (h < 48) return h + " ч назад";
-  return Math.round(h / 24) + " дн назад";
+  if (h < 24) return h + " ч назад";
+  const d = Math.round(h / 24);
+  if (d === 1) return "вчера";
+  return plural(d, "день", "дня", "дней") + " назад";
+}
+
+// Go errors start with a lowercase letter; on screen a sentence should not.
+function sentence(text) {
+  text = String(text || "").trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
 }
 
 let toastTimer;
 function toast(msg, isErr) {
   const t = $("toast");
-  t.textContent = msg;
+  t.textContent = isErr ? sentence(msg) : msg;
   t.className = "toast" + (isErr ? " err" : "");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 6000 : 2500);
@@ -116,6 +136,29 @@ function pingBadge(ms) {
   return el("span", { class: "ping " + cls }, ms < 1 ? "<1 мс" : ms + " мс");
 }
 
+// ask shows an in-app confirmation instead of the browser's confirm(): the
+// native dialog looks foreign in WebView2, and Android's WebView without a
+// WebChromeClient answers "no" to it silently.
+function ask(title, text, okLabel = "Удалить") {
+  return new Promise((resolve) => {
+    const d = $("dialog");
+    $("dialogTitle").textContent = title;
+    $("dialogText").textContent = text;
+    $("dialogOk").textContent = okLabel;
+    const done = (yes) => {
+      d.classList.add("hidden");
+      d.onclick = $("dialogOk").onclick = $("dialogCancel").onclick = d.onkeydown = null;
+      resolve(yes);
+    };
+    $("dialogOk").onclick = () => done(true);
+    $("dialogCancel").onclick = () => done(false);
+    d.onclick = (e) => { if (e.target === d) done(false); };
+    d.onkeydown = (e) => { if (e.key === "Escape") done(false); };
+    d.classList.remove("hidden");
+    $("dialogCancel").focus();
+  });
+}
+
 async function busy(btn, fn) {
   btn.disabled = true;
   try { await fn(); } catch (e) { handleError(e); } finally { btn.disabled = false; }
@@ -123,15 +166,15 @@ async function busy(btn, fn) {
 
 function handleError(e) {
   if (e.code === "need_elevation") {
-    showBanner("Для режима «Весь трафик» нужны права администратора. Перезапустить nevio с правами?", true);
+    showBanner("Чтобы весь трафик шёл через VPN, nevio должен работать от имени администратора. Перезапустить nevio с этими правами?", true, "Нужны права администратора");
     return;
   }
   toast(e.message, true);
 }
 
-function showBanner(text, elevate) {
+function showBanner(text, elevate, title) {
   const b = $("banner");
-  b.replaceChildren(text);
+  b.replaceChildren(...(title ? [el("b", { class: "banner-title" }, title), el("div", {}, sentence(text))] : [sentence(text)]));
   b.className = "banner" + (elevate ? " info" : "");
   if (elevate) {
     b.append(el("div", {}, el("button", { class: "btn primary small", onclick: () => api("elevate", {}).catch(handleError) }, "Перезапустить с правами")));
@@ -177,14 +220,19 @@ function renderPower(status) {
   p.setAttribute("aria-label", status === "connected" ? "Отключить" : "Подключить");
   const st = $("statusText");
   st.className = "status-text" + (status === "connected" ? " on" : "");
-  st.textContent = status === "connected" ? "Подключено" : status === "connecting" ? (state && state.busy) || "Подключение…" : "Не подключено";
+  st.textContent = status === "connected" ? "Подключено" : status === "connecting" ? (state && state.busy) || "Подключаюсь…" : "Не подключено";
 }
 
 function renderHome() {
   const s = state;
   renderPower(s.status);
   $("afBadge").classList.toggle("hidden", !(s.status === "connected" && s.antiFreeze));
-  $("timer").textContent = s.status === "connected" ? duration(Date.now() - Date.parse(s.since)) : " ";
+  const hasServer = (s.data.profiles || []).length > 0;
+  const timer = $("timer");
+  timer.classList.toggle("hint-mode", s.status === "stopped");
+  timer.textContent = s.status === "connected" ? duration(Date.now() - Date.parse(s.since))
+    : s.status === "stopped" ? (hasServer ? "Нажмите кнопку, чтобы подключиться" : "Сначала добавьте сервер")
+    : "\u00a0";
 
   const now = Date.now();
   if (s.status === "connected" && prevTraffic) {
@@ -202,14 +250,14 @@ function renderHome() {
   const set = s.data.settings;
   document.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === set.mode));
   const chip = $("modeChip");
-  chip.textContent = s.status === "connected" ? (s.mode === "tun" ? (info.mobile ? "VPN" : "TUN") : "Прокси") : "выключено";
+  chip.textContent = s.status === "connected" ? (s.mode === "tun" ? (info.mobile ? "VPN" : "TUN") : "Прокси") : "Выключено";
   if (info.mobile) renderProxyCard(set);
   chip.classList.toggle("on", s.status === "connected");
 
   const profiles = s.data.profiles || [];
   const sel = profiles.find((p) => p.id === s.data.selected) || profiles[0];
   $("serverName").textContent = sel ? sel.name : "Добавьте сервер";
-  $("serverHost").textContent = sel ? sel.server : "Вставьте ссылку cypher:// или подписку";
+  $("serverHost").textContent = sel ? sel.server : "Нужна ссылка cypher:// или адрес подписки";
   $("serverPing").replaceChildren(...(sel ? [pingBadge(s.pings[sel.id])] : []));
   $("serverPing").classList.toggle("hidden", !sel);
 
@@ -217,7 +265,7 @@ function renderHome() {
   $("routingName").textContent = preset.name;
 
   if (s.error && s.status === "stopped" && $("banner").classList.contains("hidden")) {
-    showBanner(s.error);
+    showBanner(s.error, false, "Не получилось подключиться");
   }
   if (s.status === "connected") $("banner").classList.add("hidden");
 }
@@ -285,7 +333,7 @@ $("importBtn").addEventListener("click", (e) => busy(e.target, async () => {
   if (!text) return;
   const r = await api("import", { text });
   $("importText").value = "";
-  toast("Добавлено серверов: " + r.added);
+  toast(r.added === 1 ? "Сервер добавлен" : "Добавлено " + plural(r.added, "сервер", "сервера", "серверов"));
   await refresh();
 }));
 
@@ -294,7 +342,7 @@ $("pasteBtn").addEventListener("click", async () => {
     $("importText").value = await pasteText();
   } catch {
     $("importText").focus();
-    toast("Вставьте ссылку в поле (Ctrl+V)");
+    toast("Не получилось прочитать буфер обмена. Вставьте ссылку в поле вручную (Ctrl+V)");
   }
 });
 
@@ -305,7 +353,7 @@ $("pingBtn").addEventListener("click", (e) => busy(e.target, async () => {
 
 $("refreshSubsBtn").addEventListener("click", (e) => busy(e.target, async () => {
   const r = await api("subscription/refresh", { id: "" });
-  toast("Серверов в подписках: " + r.profiles);
+  toast("Подписки обновлены, в них " + plural(r.profiles, "сервер", "сервера", "серверов"));
   await refresh();
 }));
 
@@ -317,7 +365,7 @@ function serverRow(p) {
       el("div", { class: "server-name" }, p.name),
       el("div", { class: "server-host" }, p.server + (p.exitKey && p.exitPublicKey ? " · через ретранслятор, сквозное шифрование" : ""))),
     pingBadge(state.pings[p.id]),
-    el("button", { class: "icon-btn", title: "Скопировать ссылку", onclick: async (e) => {
+    el("button", { class: "icon-btn", title: "Скопировать ссылку", "aria-label": "Скопировать ссылку", onclick: async (e) => {
       e.stopPropagation();
       try {
         const r = await api("profile/share", { id: p.id });
@@ -325,12 +373,13 @@ function serverRow(p) {
         toast("Ссылка скопирована");
       } catch (err) { handleError(err); }
     } }, "⧉"),
-    p.subId ? null : el("button", { class: "icon-btn", title: "Удалить", onclick: async (e) => {
+    p.subId ? null : el("button", { class: "icon-btn", title: "Удалить", "aria-label": "Удалить сервер", onclick: async (e) => {
       e.stopPropagation();
-      if (!confirm(`Удалить сервер «${p.name}»?`)) return;
+      if (!await ask(`Удалить сервер «${p.name}»?`, "Чтобы вернуть его, понадобится ссылка cypher://.")) return;
       await api("profile/delete", { id: p.id }).catch(handleError);
       refresh();
     } }, "✕"));
+  row.addEventListener("keydown", (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); } });
   row.addEventListener("click", async () => {
     try { await api("select", { id: p.id }); } catch (e) { handleError(e); }
     refresh();
@@ -349,19 +398,19 @@ function renderServers() {
     own.forEach((p) => nodes.push(serverRow(p)));
   }
   for (const sub of subs) {
-    const meta = sub.error ? el("span", { class: "meta err" }, "ошибка: " + sub.error) : el("span", { class: "meta" }, "обновлено " + ago(sub.updated));
+    const meta = sub.error ? el("span", { class: "meta err" }, "не обновилась: " + sub.error) : el("span", { class: "meta" }, "обновлено " + ago(sub.updated));
     nodes.push(el("div", { class: "group-head" },
       el("div", {}, el("div", { class: "title" }, sub.name || "Подписка"), meta),
       el("div", { class: "group-actions" },
-        el("button", { class: "icon-btn", title: "Обновить", onclick: (e) => busy(e.target, async () => { await api("subscription/refresh", { id: sub.id }); await refresh(); }) }, "⟳"),
-        el("button", { class: "icon-btn", title: "Удалить подписку", onclick: async () => {
-          if (!confirm(`Удалить подписку «${sub.name}» и её серверы?`)) return;
+        el("button", { class: "icon-btn", title: "Обновить подписку", "aria-label": "Обновить подписку", onclick: (e) => busy(e.target, async () => { await api("subscription/refresh", { id: sub.id }); await refresh(); }) }, "⟳"),
+        el("button", { class: "icon-btn", title: "Удалить подписку", "aria-label": "Удалить подписку", onclick: async () => {
+          if (!await ask(`Удалить подписку «${sub.name || "Подписка"}»?`, "Её серверы тоже исчезнут из списка.")) return;
           await api("subscription/delete", { id: sub.id }).catch(handleError);
           refresh();
         } }, "✕"))));
     profiles.filter((p) => p.subId === sub.id).forEach((p) => nodes.push(serverRow(p)));
   }
-  if (!nodes.length) nodes.push(el("div", { class: "empty" }, "Серверов пока нет. Вставьте ссылку cypher:// или адрес подписки выше."));
+  if (!nodes.length) nodes.push(el("div", { class: "empty" }, "Здесь пока пусто. Вставьте ссылку cypher:// или адрес подписки в поле выше, и сервер появится в этом списке."));
   list.replaceChildren(...nodes);
 }
 
@@ -426,13 +475,13 @@ async function updateSuggest(input, kind) {
   const list = cats[kind] || [];
   const box = $("suggest");
   if (token.length < SUGGEST_MIN[kind]) {
-    if (!list.length && token.length > 0) showSuggestNote(input, "Базы geosite/geoip ещё не скачаны — подсказок нет.");
+    if (!list.length && token.length > 0) showSuggestNote(input, "Подсказки появятся, когда загрузятся базы geosite и geoip.");
     else closeSuggest();
     return;
   }
   const found = matches(list, token);
   if (!found.length) {
-    showSuggestNote(input, list.length ? "Нет такой категории в выбранной базе" : "Базы geosite/geoip ещё не скачаны — подсказок нет.");
+    showSuggestNote(input, list.length ? "Такой категории в выбранной базе нет" : "Подсказки появятся, когда загрузятся базы geosite и geoip.");
     return;
   }
   box.replaceChildren(...found.map((c, i) => {
@@ -510,7 +559,7 @@ function select(options, value, onchange) {
     if (v === value) o.selected = true;
     sel.append(o);
   }
-  sel.addEventListener("change", () => { onchange(sel.value); settingsDirty = true; });
+  sel.addEventListener("change", () => { onchange(sel.value); setDirty(true); });
   return sel;
 }
 
@@ -539,15 +588,16 @@ function fillSettings() {
     $("proxyPort").value = draft.proxyPort;
   }
   $("about").textContent = `nevio ${info.version} · протокол cypher · данные: ${info.dataDir}`;
-  settingsDirty = false;
+  setDirty(false);
 }
 
 function renderPresets() {
   $("presetList").replaceChildren(...info.presets.map((p) => {
-    const n = el("div", { class: "preset" + (p.id === draft.routing ? " selected" : ""), role: "radio" },
+    const n = el("div", { class: "preset" + (p.id === draft.routing ? " selected" : ""), role: "radio", tabindex: "0", "aria-checked": String(p.id === draft.routing) },
       el("span", { class: "radio" }),
       el("div", {}, el("b", {}, p.name), el("small", {}, p.description)));
-    n.addEventListener("click", () => { draft.routing = p.id; settingsDirty = true; renderPresets(); });
+    n.addEventListener("click", () => { draft.routing = p.id; setDirty(true); renderPresets(); });
+    n.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); n.click(); document.querySelector(".preset.selected")?.focus(); } });
     return n;
   }));
   $("defaultBox").classList.toggle("hidden", draft.routing !== "custom");
@@ -567,31 +617,31 @@ function renderApps() {
     el("span", { class: "app-icon" }, ((appLabels[r.value] || r.value)[0] || "?")),
     el("span", { class: "app-name", title: r.value }, appLabels[r.value] || r.value),
     select(info.mobile ? APP_ACTIONS_MOBILE : ACTIONS, r.action, (v) => { r.action = v; }),
-    el("button", { class: "icon-btn", title: "Убрать", onclick: () => { draft.userRules.splice(i, 1); settingsDirty = true; renderApps(); } }, "✕"))));
+    el("button", { class: "icon-btn", title: "Убрать", "aria-label": "Убрать приложение", onclick: () => { draft.userRules.splice(i, 1); setDirty(true); renderApps(); } }, "✕"))));
 }
 
 function renderRules() {
   const rules = draft.userRules.map((r, i) => [r, i]).filter(([r]) => r.type !== "process");
   if (!rules.length) {
-    $("ruleList").replaceChildren(el("div", { class: "empty-row" }, "Правил пока нет."));
+    $("ruleList").replaceChildren(el("div", { class: "empty-row" }, "Правил пока нет. Добавьте правило, чтобы отправить сайт, сеть или порт через VPN или мимо него."));
     return;
   }
   $("ruleList").replaceChildren(...rules.map(([r, i]) => {
     const type = RULE_TYPES.find((t) => t[0] === r.type) || RULE_TYPES[0];
     const input = el("input", { type: "text", value: r.value, placeholder: type[2], spellcheck: "false" });
-    input.addEventListener("input", () => { r.value = input.value; settingsDirty = true; });
+    input.addEventListener("input", () => { r.value = input.value; setDirty(true); });
     if (r.type === "geosite" || r.type === "geoip") attachSuggest(input, r.type);
     return el("div", { class: "rule" },
       select(RULE_TYPES.map((t) => [t[0], t[1]]), r.type, (v) => { r.type = v; renderRules(); }),
       input,
       select(ACTIONS_SHORT, r.action, (v) => { r.action = v; }),
-      el("button", { class: "icon-btn", title: "Удалить", onclick: () => { draft.userRules.splice(i, 1); settingsDirty = true; renderRules(); } }, "✕"));
+      el("button", { class: "icon-btn", title: "Удалить", "aria-label": "Удалить правило", onclick: () => { draft.userRules.splice(i, 1); setDirty(true); renderRules(); } }, "✕"));
   }));
 }
 
 $("addRuleBtn").addEventListener("click", () => {
   draft.userRules.push({ type: "domain", value: "", action: "direct" });
-  settingsDirty = true;
+  setDirty(true);
   renderRules();
   const inputs = $("ruleList").querySelectorAll("input");
   if (inputs.length) inputs[inputs.length - 1].focus();
@@ -604,7 +654,7 @@ function addApp(name) {
   if (!name) return;
   if (!draft.userRules.some((r) => r.type === "process" && r.value.toLowerCase() === name.toLowerCase())) {
     draft.userRules.push({ type: "process", value: name, action: "direct" });
-    settingsDirty = true;
+    setDirty(true);
   }
   renderApps();
   $("picker").classList.add("hidden");
@@ -639,22 +689,22 @@ function renderGeo() {
     $("geoNote").textContent = g ? g.note : "любые файлы в формате Xray";
     $("geoCustom").classList.toggle("hidden", !!g);
   };
-  sel.onchange = () => { draft.geoSource = sel.value; settingsDirty = true; showCustom(); };
+  sel.onchange = () => { draft.geoSource = sel.value; setDirty(true); showCustom(); };
   showCustom();
   $("geositeUrl").value = draft.geositeUrl;
   $("geoipUrl").value = draft.geoipUrl;
   $("geoInterval").value = String(draft.geoAuto ? (draft.geoIntervalHours || 24) : 0);
-  $("geoUpdated").textContent = state.haveGeo ? "обновлено " + ago(draft.geoUpdated) : "ещё не загружены";
+  $("geoUpdated").textContent = state.haveGeo ? "Обновлены " + ago(draft.geoUpdated) : "Ещё не загружены";
 }
 
 document.querySelectorAll("#view-settings input, #view-settings select, #view-settings textarea")
-  .forEach((i) => i.addEventListener("input", () => { settingsDirty = true; }));
+  .forEach((i) => i.addEventListener("input", () => { setDirty(true); }));
 
 $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
   const s = draft;
   const json = $("customRules").value.trim();
   try { s.customRules = json ? JSON.parse(json) : []; }
-  catch (err) { throw new Error("Ошибка в JSON расширенных правил: " + err.message); }
+  catch (err) { throw new Error("В расширенных правилах ошибка в JSON: " + err.message); }
   s.userRules = s.userRules.filter((r) => r.value.trim() !== "");
   s.defaultAction = $("defaultAction").value;
   s.systemProxy = $("sysProxy").checked;
@@ -680,14 +730,14 @@ $("saveBtn").addEventListener("click", (e) => busy(e.target, async () => {
     s.proxyPort = Number($("proxyPort").value);
   }
   await api("settings", s);
-  settingsDirty = false;
-  toast(state.status === "connected" ? "Сохранено, переподключаюсь" : "Сохранено");
+  setDirty(false);
+  toast(state.status === "connected" ? "Сохранено. Переподключаюсь…" : "Сохранено");
   await refresh();
   fillSettings();
 }));
 
 $("geoBtn").addEventListener("click", (e) => busy(e.target, async () => {
-  toast("Загружаю базы…");
+  toast("Загружаю базы geosite и geoip…");
   await api("geo/update", {});
   geoCats = null; // new files, new category list
   toast("Базы обновлены");
